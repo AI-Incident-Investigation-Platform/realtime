@@ -87,3 +87,15 @@ id = "RT-015"
 title = "Две реплики маршрутизируют события, ASGI WebSocket переподключается, leases и очереди очищаются; drop-head скрывает потерю"
 layer = "integration"
 domain = "broker"
+
+[[scenario]]
+id = "RT-016"
+title = "Подписчик с project.read без report.read не получает ход расследования"
+layer = "unit"
+domain = "security"
+
+[[scenario]]
+id = "RT-017"
+title = "Сокет не отправляет накопленные события после отзыва доступа"
+layer = "unit"
+domain = "security"

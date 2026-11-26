@@ -10,3 +10,4 @@ allowed_origins = ["http://localhost", "https://localhost"]
 issuer = "auth"
 audience = "aiip"
 port = 8009
+# otlp_endpoint = "http://alloy.observability:4318"

@@ -37,7 +37,7 @@ run:
 	$(UV) run --frozen python -m src
 
 build:
-	docker build -q -f Dockerfile -t $(IMAGE) .. >/dev/null
+	docker build -q -t $(IMAGE) . >/dev/null
 	k3d image import $(IMAGE) -c $(CLUSTER)
 
 secret:

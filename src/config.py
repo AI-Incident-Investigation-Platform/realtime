@@ -22,6 +22,7 @@ class Settings:
     audience: str = "aiip"
     host: str = "0.0.0.0"
     port: int = 8009
+    otlp_endpoint: str | None = None
 
     @classmethod
     def from_mapping(cls, values: dict[str, Any]) -> Settings:
@@ -40,6 +41,8 @@ class Settings:
             raise ValueError(f"missing settings: {', '.join(missing)}")
         if "allowed_origins" in values:
             values = {**values, "allowed_origins": tuple(values["allowed_origins"])}
+        if "port" in values:
+            values = {**values, "port": int(values["port"])}
         return cls(**values)
 
     @classmethod

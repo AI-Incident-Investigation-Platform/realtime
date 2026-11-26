@@ -4,10 +4,16 @@ WebSocket gateway for live investigation events, project changes, and a user's i
 
 ## Local development
 
-Requires Python 3.14, `uv`, and the sibling `aiip-kit` repository. Run `make config`, then replace the example credentials with those issued by `make -C ../infra service name=realtime` and the auth service client secret. The config file is ignored by git. Start the infrastructure forwarding process and use `make run`.
+Requires Python 3.14 and `uv`. The published aiip-kit version is pinned in
+`uv.lock`. Run `make config`, then use the credentials issued by
+`make -C ../infra service name=realtime` and the auth service client secret.
+The config file is ignored by git. Start infrastructure forwarding and use
+`make run`.
 
 `make check` runs format, lint, and mypy. `make test` runs network-free unit tests; `make test-integration` starts temporary RabbitMQ and Dragonfly containers to test two replicas, ASGI WebSocket handshake and reconnect, routing, revocation, leases, and queue cleanup. `make test-all` runs both. `make up` builds the image from the workspace root (because it includes `aiip-kit`) and applies the Kubernetes manifests. `make ps`, `make logs`, and `make down` manage the deployment.
 
-Health: `GET /health/live`, `GET /health/ready`; Prometheus: `GET /metrics`. WebSocket: `GET /ws/v1/events`, same-origin access cookie.
+Health probes use `GET /health` and `GET /ready`. Prometheus reads
+`GET /metrics`. Set `otlp_endpoint` in the config to export traces.
+WebSocket uses `GET /ws/v1/events` with the access cookie.
 
 See [docs/endpoints.md](docs/endpoints.md), [docs/design.md](docs/design.md), and [docs/requirements.md](docs/requirements.md).

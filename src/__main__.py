@@ -1,11 +1,12 @@
 import uvicorn
 
 from src.config import Settings
+from src.main import create_app
 
 
 def main() -> None:
     settings = Settings.load()
-    uvicorn.run("src.main:app", host=settings.host, port=settings.port, proxy_headers=True)
+    uvicorn.run(create_app(settings), host=settings.host, port=settings.port, proxy_headers=True)
 
 
 if __name__ == "__main__":

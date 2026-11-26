@@ -29,16 +29,17 @@ spec:
             - name: http
               containerPort: 8009
           startupProbe:
-            httpGet: {path: /health/live, port: http}
+            httpGet: {path: /health, port: http}
             periodSeconds: 1
             failureThreshold: 30
           readinessProbe:
-            httpGet: {path: /health/ready, port: http}
+            httpGet: {path: /ready, port: http}
             periodSeconds: 5
             timeoutSeconds: 3
           livenessProbe:
-            httpGet: {path: /health/live, port: http}
+            httpGet: {path: /health, port: http}
             periodSeconds: 10
+            timeoutSeconds: 3
           lifecycle:
             preStop:
               sleep: {seconds: 5}
