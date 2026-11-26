@@ -79,8 +79,10 @@ async def serve_socket(
                 event = await asyncio.wait_for(client.outgoing.get(), timeout=1)
             except TimeoutError:
                 continue
+            if client.close_code in {4401, 4403}:
+                return
             await websocket.send_json(event)
-        while not client.outgoing.empty():
+        while client.close_code not in {4401, 4403} and not client.outgoing.empty():
             await websocket.send_json(client.outgoing.get_nowait())
 
     async def receiver() -> None:

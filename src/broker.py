@@ -64,7 +64,7 @@ class LiveBroker:
         channel = await self._connection.channel()
         await channel.set_qos(prefetch_count=8)
         self._exchanges = {
-            name: await channel.declare_exchange(name, aio_pika.ExchangeType.TOPIC, passive=True)
+            name: await channel.declare_exchange(name, aio_pika.ExchangeType.TOPIC, durable=True)
             for name in self.exchanges
         }
         self._queue = await channel.declare_queue(
@@ -113,7 +113,7 @@ class LiveBroker:
         async with message.process(requeue=False):
             try:
                 event = self.payload(message.body)
-            except ValueError, TypeError, UnicodeDecodeError:
+            except ValueError, KeyError, TypeError, UnicodeDecodeError:
                 log.warning("Получено некорректное live-событие")
                 return
             if self._deliver and message.exchange and message.routing_key:
@@ -122,9 +122,30 @@ class LiveBroker:
     @staticmethod
     def payload(body: bytes) -> dict[str, Any]:
         payload = json.loads(body)
+        if not isinstance(payload, dict):
+            raise ValueError("live payload must be an object")
         event = payload.get("data", payload)
         if not isinstance(event, dict):
             raise ValueError("live payload must be an object")
+        kind = payload.get("type")
+        if event is not payload and kind in ("incident.created", "incident.updated"):
+            incident = event.get("incident")
+            if not isinstance(incident, dict):
+                raise ValueError("incident notice requires an incident")
+            incident = {key: value for key, value in incident.items() if key != "version"}
+            if incident.get("description") is None:
+                incident.pop("description", None)
+            return {
+                "type": kind,
+                "event_id": payload["message_id"],
+                "occurred_at": payload["occurred_at"],
+                "project_id": payload["project_id"],
+                "incident": incident,
+            }
+        if event is not payload and isinstance(kind, str) and kind != "investigation.event":
+            event = {**event, "type": kind}
+            if kind != "inbox.changed" and payload.get("project_id") is not None:
+                event["project_id"] = payload["project_id"]
         return event
 
     async def close(self) -> None:

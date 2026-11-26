@@ -29,7 +29,7 @@ class HttpHistory:
         while True:
             response = await self._http.get(
                 f"{self._base_url}/api/v1/investigations/{investigation_id}/events",
-                params={"after_sequence": sequence, "limit": 200},
+                params={"after_sequence": sequence, "limit": 100},
                 headers={"Authorization": f"Bearer {token}"},
                 timeout=self._timeout,
             )

@@ -24,9 +24,10 @@ class Broker:
 class Access:
     def __init__(self):
         self.allowed = True
+        self.report_allowed = True
 
     async def require(self, principal, project_id, permission):
-        if not self.allowed:
+        if not self.allowed or (permission == "report.read" and not self.report_allowed):
             raise PermissionError
 
     async def live(self, principal):
@@ -134,6 +135,41 @@ async def test_broker_loss_requests_resync(setup):
     client = hub.add(principal)
     await hub.broker_lost()
     assert client.outgoing.get_nowait() == {"type": "resync_required", "reason": "broker_lost"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.case(id="RT-016")
+async def test_project_permission_cannot_read_investigation_events(setup):
+    hub, _, access, history, principal = setup
+    access.report_allowed = False
+    client = hub.add(principal)
+    investigation_id = uuid4()
+    with pytest.raises(PermissionError):
+        await hub.subscribe(
+            client,
+            {
+                "topic": "investigation",
+                "subscription_id": "i",
+                "investigation_id": str(investigation_id),
+                "after_sequence": 0,
+            },
+        )
+    await hub.subscribe(
+        client,
+        {
+            "topic": "project",
+            "subscription_id": "p",
+            "project_id": str(history.project_id),
+        },
+    )
+    assert client.outgoing.get_nowait()["type"] == "subscription.ack"
+    await hub.deliver(
+        "incidents.live",
+        f"project.{history.project_id}.investigation.{investigation_id}",
+        {"type": "investigation.started", "sequence": 1},
+    )
+    assert client.outgoing.empty()
+    assert client.close_code is None
 
 
 @pytest.mark.asyncio

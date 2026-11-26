@@ -47,5 +47,24 @@ async def test_replica_queue_is_exclusive_bounded_and_control_bound():
 
 @pytest.mark.case(id="RT-009")
 def test_broker_unwraps_live_envelope():
-    payload = {"message_id": str(uuid4()), "data": {"type": "inbox.changed", "unread_count": 2}}
-    assert LiveBroker.payload(json.dumps(payload).encode()) == payload["data"]
+    project = str(uuid4())
+    incident = {"id": str(uuid4())}
+    event_id = str(uuid4())
+    occurred_at = "2026-11-26T15:00:00Z"
+    payload = {
+        "type": "incident.created",
+        "message_id": event_id,
+        "occurred_at": occurred_at,
+        "project_id": project,
+        "data": {"incident": {**incident, "version": 1, "description": None}, "changed": []},
+    }
+    assert LiveBroker.payload(json.dumps(payload).encode()) == {
+        "type": "incident.created",
+        "event_id": event_id,
+        "occurred_at": occurred_at,
+        "project_id": project,
+        "incident": incident,
+    }
+    event = {"type": "investigation.started", "sequence": 1}
+    wrapper = {"type": "investigation.event", "project_id": project, "data": event}
+    assert LiveBroker.payload(json.dumps(wrapper).encode()) == event

@@ -94,7 +94,7 @@ class Hub:
             if type(after) is not int or after < 0:
                 raise ValueError("invalid after_sequence")
             project_id = await self.history.project(investigation_id, client.principal.token)
-            await self.access.require(client.principal, project_id, "project.read")
+            await self.access.require(client.principal, project_id, "report.read")
             bindings = (
                 ("incidents.live", f"project.{project_id}.investigation.{investigation_id}"),
             )
@@ -138,7 +138,7 @@ class Hub:
                 )
                 if client.close_code is not None or not await self.access.live(client.principal):
                     raise PermissionError("access revoked during replay")
-                await self.access.require(client.principal, project_id, "project.read")
+                await self.access.require(client.principal, project_id, "report.read")
                 # A live event may arrive during the REST request; sequence resolves overlap.
                 merged = sorted((*events, *sub.buffered), key=lambda event: event["sequence"])
                 seen: set[str] = set()
@@ -215,11 +215,23 @@ class Hub:
                     client.close_code = 4403
                     break
                 if sub.project_id is not None:
+                    permission = "report.read" if sub.investigation_id else "project.read"
                     try:
-                        await self.access.require(client.principal, sub.project_id, "project.read")
+                        await self.access.require(client.principal, sub.project_id, permission)
                     except PermissionError:
                         client.close_code = 4403
                         break
+                    if (
+                        sub.topic == "project"
+                        and exchange == "incidents.live"
+                        and key.startswith(f"project.{sub.project_id}.investigation.")
+                    ):
+                        try:
+                            await self.access.require(
+                                client.principal, sub.project_id, "report.read"
+                            )
+                        except PermissionError:
+                            continue
                 if sub.catching_up:
                     if len(sub.buffered) >= 64:
                         await self._offer(client, {"type": "resync_required", "reason": "overflow"})
@@ -279,7 +291,9 @@ class Hub:
                     if sub.project_id is not None:
                         try:
                             await self.access.require(
-                                client.principal, sub.project_id, "project.read"
+                                client.principal,
+                                sub.project_id,
+                                "report.read" if sub.investigation_id else "project.read",
                             )
                         except PermissionError:
                             client.close_code = 4403

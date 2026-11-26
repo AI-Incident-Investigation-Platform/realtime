@@ -17,6 +17,7 @@ async def test_history_uses_user_token_for_lookup_and_all_replay_pages():
         calls.append(request)
         assert request.headers["authorization"] == "Bearer user-token"
         if request.url.path.endswith("/events"):
+            assert 1 <= int(request.url.params["limit"]) <= 100
             after = int(request.url.params["after_sequence"])
             items = [{"sequence": after + 1, "type": "investigation.progress"}]
             return httpx.Response(
