@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 from uuid import UUID
@@ -27,9 +28,9 @@ class Access(Protocol):
 
 class History(Protocol):
     async def project(self, investigation_id: UUID, token: str) -> UUID: ...
-    async def events_after(
+    def pages_after(
         self, investigation_id: UUID, after_sequence: int, token: str
-    ) -> list[dict[str, Any]]: ...
+    ) -> AsyncIterator[list[dict[str, Any]]]: ...
 
 
 @dataclass(eq=False)
@@ -133,34 +134,64 @@ class Hub:
                 bound.append(binding)
             if investigation_id is not None:
                 assert project_id is not None
-                events = await self.history.events_after(
+                async for page in self.history.pages_after(
                     investigation_id, after, client.principal.token
+                ):
+                    if client.close_code is not None or not await self.access.live(
+                        client.principal
+                    ):
+                        raise PermissionError("access revoked during replay")
+                    await self.access.require(client.principal, project_id, "report.read")
+                    await self._replay_events(sub, page)
+                await self._replay_buffered(sub)
+                await self._offer_replay(
+                    client,
+                    {
+                        "type": "subscription.ack",
+                        "subscription_id": subscription_id,
+                        "investigation_id": str(investigation_id),
+                        "last_sequence": sub.last_sequence,
+                    },
                 )
-                if client.close_code is not None or not await self.access.live(client.principal):
-                    raise PermissionError("access revoked during replay")
-                await self.access.require(client.principal, project_id, "report.read")
-                # A live event may arrive during the REST request; sequence resolves overlap.
-                merged = sorted((*events, *sub.buffered), key=lambda event: event["sequence"])
-                seen: set[str] = set()
-                for event in merged:
-                    sequence = event["sequence"]
-                    if sequence <= sub.last_sequence or str(event.get("event_id")) in seen:
-                        continue
-                    if sequence != sub.last_sequence + 1:
-                        raise ValueError("replay gap")
-                    await self._offer(client, event)
-                    seen.add(str(event.get("event_id")))
-                    sub.last_sequence = sequence
-                sub.buffered.clear()
+                # Корректно доставляем события, пришедшие, пока ACK ждал места в очереди.
+                await self._replay_buffered(sub)
                 sub.catching_up = False
-            ack: dict[str, Any] = {"type": "subscription.ack", "subscription_id": subscription_id}
-            if investigation_id is not None:
-                ack.update(investigation_id=str(investigation_id), last_sequence=sub.last_sequence)
-            await self._offer(client, ack)
+            else:
+                await self._offer(
+                    client, {"type": "subscription.ack", "subscription_id": subscription_id}
+                )
         except BaseException:
             sub.bindings = tuple(bound)
             await self.unsubscribe(client, subscription_id)
             raise
+
+    async def _replay_buffered(self, sub: Subscription) -> None:
+        while sub.buffered:
+            events = sorted(sub.buffered, key=lambda event: event["sequence"])
+            sub.buffered.clear()
+            await self._replay_events(sub, events)
+
+    async def _replay_events(self, sub: Subscription, events: list[dict[str, Any]]) -> None:
+        for event in events:
+            sequence = event["sequence"]
+            if sequence <= sub.last_sequence:
+                continue
+            if sequence != sub.last_sequence + 1:
+                raise ValueError("replay gap")
+            await self._offer_replay(sub.client, event)
+            sub.last_sequence = sequence
+
+    @staticmethod
+    async def _offer_replay(client: Client, event: dict[str, Any]) -> None:
+        if client.close_code is not None:
+            raise PermissionError("connection closed during replay")
+        try:
+            async with asyncio.timeout(2):
+                await client.outgoing.put(event)
+        except TimeoutError as exc:
+            if client.close_code is None:
+                client.close_code = 1012
+            raise PermissionError("connection stalled during replay") from exc
 
     async def unsubscribe(self, client: Client, subscription_id: str) -> None:
         sub = client.subscriptions.pop(subscription_id, None)
@@ -224,7 +255,10 @@ class Hub:
                     if (
                         sub.topic == "project"
                         and exchange == "incidents.live"
-                        and key.startswith(f"project.{sub.project_id}.investigation.")
+                        and (
+                            key.startswith(f"project.{sub.project_id}.investigation.")
+                            or event.get("type") not in {"incident.created", "incident.updated"}
+                        )
                     ):
                         try:
                             await self.access.require(

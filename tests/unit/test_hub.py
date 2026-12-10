@@ -42,9 +42,9 @@ class History:
     async def project(self, investigation_id, token):
         return self.project_id
 
-    async def events_after(self, investigation_id, after_sequence, token):
+    async def pages_after(self, investigation_id, after_sequence, token):
         await asyncio.sleep(0)
-        return [event for event in self.events if event["sequence"] > after_sequence]
+        yield [event for event in self.events if event["sequence"] > after_sequence]
 
 
 @pytest.fixture
@@ -94,6 +94,36 @@ async def test_bind_precedes_replay_and_ack_and_merges_live_event(setup):
     assert broker.binds == [
         ("incidents.live", f"project.{history.project_id}.investigation.{investigation_id}")
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.case(id="RT-018")
+async def test_replay_delivers_history_larger_than_the_outgoing_queue(setup):
+    hub, _, _, history, principal = setup
+    client = hub.add(principal)
+    history.events = [{"sequence": seq} for seq in range(1, 101)]
+
+    async def receive():
+        return [await client.outgoing.get() for _ in range(101)]
+
+    async with asyncio.timeout(1):
+        _, received = await asyncio.gather(
+            hub.subscribe(
+                client,
+                {
+                    "topic": "investigation",
+                    "subscription_id": "history",
+                    "investigation_id": str(uuid4()),
+                    "after_sequence": 0,
+                },
+            ),
+            receive(),
+        )
+
+    assert [event["sequence"] for event in received[:-1]] == list(range(1, 101))
+    assert received[-1]["type"] == "subscription.ack"
+    assert received[-1]["last_sequence"] == 100
+    assert client.close_code is None
 
 
 @pytest.mark.asyncio
@@ -189,6 +219,71 @@ async def test_periodic_check_closes_access_revoked_without_new_events(setup):
     access.allowed = False
     await hub.check_permissions(client)
     assert client.close_code == 4403
+
+
+@pytest.mark.asyncio
+@pytest.mark.case(id="RT-019")
+@pytest.mark.parametrize("kind", ["review.created", "tool.completed", "hypothesis.created"])
+@pytest.mark.parametrize("descendant", [False, True])
+@pytest.mark.parametrize("report_allowed", [False, True])
+async def test_project_subscription_filters_report_material_even_on_root_route(
+    setup, kind, descendant, report_allowed
+):
+    hub, _, access, history, principal = setup
+    access.report_allowed = report_allowed
+    client = hub.add(principal)
+    await hub.subscribe(
+        client,
+        {
+            "topic": "project",
+            "subscription_id": "p",
+            "project_id": str(history.project_id),
+        },
+    )
+    assert client.outgoing.get_nowait()["type"] == "subscription.ack"
+    key = f"project.{history.project_id}"
+    if descendant:
+        key += f".investigation.{uuid4()}"
+    event = {"type": kind, "description": "restricted Review/AI text"}
+    await hub.deliver("incidents.live", key, event)
+    if report_allowed:
+        assert client.outgoing.get_nowait() == event
+    else:
+        assert client.outgoing.empty()
+    access.report_allowed = False
+    await hub.deliver("incidents.live", key, event)
+    assert client.outgoing.empty()
+    assert client.close_code is None
+    await hub.deliver(
+        "incidents.live", f"project.{history.project_id}", {"type": "incident.updated"}
+    )
+    assert client.outgoing.get_nowait()["type"] == "incident.updated"
+
+
+@pytest.mark.asyncio
+@pytest.mark.case(id="RT-020")
+async def test_replay_rechecks_report_access_after_fetch(setup, monkeypatch):
+    hub, broker, access, history, principal = setup
+    client = hub.add(principal)
+
+    async def revoked_page(investigation_id, after_sequence, token):
+        access.report_allowed = False
+        yield [{"sequence": 1, "type": "tool.completed", "text": "restricted AI text"}]
+
+    monkeypatch.setattr(history, "pages_after", revoked_page)
+    with pytest.raises(PermissionError):
+        await hub.subscribe(
+            client,
+            {
+                "topic": "investigation",
+                "subscription_id": "replay",
+                "investigation_id": str(uuid4()),
+                "after_sequence": 0,
+            },
+        )
+    assert client.outgoing.empty()
+    assert not client.subscriptions
+    assert broker.binds
 
 
 @pytest.mark.asyncio

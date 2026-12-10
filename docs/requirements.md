@@ -10,3 +10,10 @@
 | K8s deployment, route, two replicas | `backend/tasks.md` | Manifests prepared; deployment not run because kubectl and k3d are unavailable |
 
 Live exchanges and WebSocket events follow the updated `backend/services/realtime.md` and `backend/messaging.md`. Unit tests cover envelope formatting and access to investigation events via project subscriptions.
+
+Report material on `incidents.live` is guarded by both route and event type:
+root project routing keys do not expose Review/AI without `report.read`.
+RT-019 covers root/descendant routes and permission revocation; RT-020
+covers revocation during replay fetch. `make check` and `make test-all`
+pass (31 tests). Gateway/proxy and live incidents integration are not
+covered by these results.

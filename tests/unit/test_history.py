@@ -15,7 +15,8 @@ async def test_history_uses_user_token_for_lookup_and_all_replay_pages():
 
     def handler(request):
         calls.append(request)
-        assert request.headers["authorization"] == "Bearer user-token"
+        assert request.headers["cookie"] == "access_token=user-token"
+        assert "authorization" not in request.headers
         if request.url.path.endswith("/events"):
             assert 1 <= int(request.url.params["limit"]) <= 100
             after = int(request.url.params["after_sequence"])
@@ -30,6 +31,7 @@ async def test_history_uses_user_token_for_lookup_and_all_replay_pages():
         assert await history.project(investigation_id, "user-token") == project_id
         assert [
             item["sequence"]
-            for item in await history.events_after(investigation_id, 0, "user-token")
+            async for page in history.pages_after(investigation_id, 0, "user-token")
+            for item in page
         ] == [1, 2]
     assert len(calls) == 3

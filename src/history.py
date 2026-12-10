@@ -1,5 +1,6 @@
 """Read-only catch-up from the incidents owner using the user's access token."""
 
+from collections.abc import AsyncIterator
 from typing import Any
 from uuid import UUID
 
@@ -15,30 +16,29 @@ class HttpHistory:
     async def project(self, investigation_id: UUID, token: str) -> UUID:
         response = await self._http.get(
             f"{self._base_url}/api/v1/investigations/{investigation_id}",
-            headers={"Authorization": f"Bearer {token}"},
+            headers={"Cookie": f"access_token={token}"},
             timeout=self._timeout,
         )
         response.raise_for_status()
         return UUID(response.json()["project_id"])
 
-    async def events_after(
+    async def pages_after(
         self, investigation_id: UUID, after_sequence: int, token: str
-    ) -> list[dict[str, Any]]:
-        events: list[dict[str, Any]] = []
+    ) -> AsyncIterator[list[dict[str, Any]]]:
         sequence = after_sequence
         while True:
             response = await self._http.get(
                 f"{self._base_url}/api/v1/investigations/{investigation_id}/events",
                 params={"after_sequence": sequence, "limit": 100},
-                headers={"Authorization": f"Bearer {token}"},
+                headers={"Cookie": f"access_token={token}"},
                 timeout=self._timeout,
             )
             response.raise_for_status()
             body = response.json()
             page = body["items"]
-            events.extend(page)
+            yield page
             if not body.get("next_cursor"):
-                return events
+                return
             next_sequence = max((int(item["sequence"]) for item in page), default=sequence)
             if next_sequence <= sequence:
                 raise ValueError("history page made no progress")

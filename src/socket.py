@@ -122,6 +122,8 @@ async def serve_socket(
                     },
                 )
             except PermissionError:
+                if client.close_code is not None:
+                    return
                 await hub._offer(
                     client,
                     {

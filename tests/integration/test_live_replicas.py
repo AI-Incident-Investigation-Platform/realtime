@@ -3,6 +3,7 @@
 import asyncio
 import json
 import time
+from collections.abc import AsyncIterator
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -27,9 +28,9 @@ class NoHistory:
     async def project(self, investigation_id: UUID, token: str) -> UUID:
         raise AssertionError("investigation history was not requested")
 
-    async def events_after(
+    def pages_after(
         self, investigation_id: UUID, after_sequence: int, token: str
-    ) -> list[dict[str, Any]]:
+    ) -> AsyncIterator[list[dict[str, Any]]]:
         raise AssertionError("investigation history was not requested")
 
 

@@ -99,3 +99,20 @@ id = "RT-017"
 title = "Сокет не отправляет накопленные события после отзыва доступа"
 layer = "unit"
 domain = "security"
+
+[[scenario]]
+id = "RT-018"
+title = "Догонка длиннее очереди сокета доставляет историю и подтверждение по порядку"
+layer = "unit"
+domain = "websocket"
+[[scenario]]
+id = "RT-019"
+title = "Project-подписка скрывает Review и AI без report.read независимо от routing key"
+layer = "unit"
+domain = "hub"
+
+[[scenario]]
+id = "RT-020"
+title = "Replay не выдаёт страницу, если report.read отозван во время её загрузки"
+layer = "unit"
+domain = "hub"
