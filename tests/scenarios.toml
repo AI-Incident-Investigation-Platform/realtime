@@ -116,3 +116,21 @@ id = "RT-020"
 title = "Replay не выдаёт страницу, если report.read отозван во время её загрузки"
 layer = "unit"
 domain = "hub"
+
+[[scenario]]
+id = "RT-021"
+title = "WebSocket-сессии одной реплики переиспользуют сервисы и пулы приложения"
+layer = "unit"
+domain = "architecture"
+
+[[scenario]]
+id = "RT-022"
+title = "Из core в API импортируют только DI-провайдеры"
+layer = "unit"
+domain = "architecture"
+
+[[scenario]]
+id = "RT-023"
+title = "После смены очереди подписка с отложенной отвязкой привязывается заново"
+layer = "unit"
+domain = "rabbitmq"

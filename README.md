@@ -10,6 +10,10 @@ Requires Python 3.14 and `uv`. The published aiip-kit version is pinned in
 The config file is ignored by git. Start infrastructure forwarding and use
 `make run`.
 
+The example uses TOML sections. Existing flat TOML and `REALTIME_<FIELD>`
+environment variables still work; nested environment variables such as
+`REALTIME_SERVICE__PORT` take precedence over their flat equivalents.
+
 `make check` runs format, lint, and mypy. `make test` runs network-free unit tests; `make test-integration` starts temporary RabbitMQ and Dragonfly containers to test two replicas, ASGI WebSocket handshake and reconnect, routing, revocation, leases, and queue cleanup. `make test-all` runs both. `make up` builds the image from the workspace root (because it includes `aiip-kit`) and applies the Kubernetes manifests. `make ps`, `make logs`, and `make down` manage the deployment.
 
 Health probes use `GET /health` and `GET /ready`. Prometheus reads

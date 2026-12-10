@@ -17,6 +17,7 @@ spec:
         prometheus.io/port: "8009"
         prometheus.io/path: /metrics
     spec:
+      enableServiceLinks: false
       terminationGracePeriodSeconds: 15
       securityContext:
         runAsNonRoot: true

@@ -1,5 +1,16 @@
 # Design
 
+## Dishka and the replica lifecycle
+
+`src/main.py` assembles FastAPI and starts RabbitMQ delivery after validating
+configuration. Dishka owns the HTTP and Dragonfly clients, broker, binding
+service and WebSocket services at application scope. A WebSocket gets the
+shared `SocketService`; the connection and its subscriptions carry their own
+state. `SubscriptionService` handles access, replay and delivery, while
+`BindingService` reference-counts keys and restores the active bindings after
+a reconnect. The lifespan closes the container and tracing on shutdown or
+failed startup. Realtime has no database or unit of work.
+
 ## 2026-11-16: replica-owned live subscriptions
 
 The service has no DB. A RabbitMQ classic queue is server-named, exclusive, auto-delete, 1000 messages / 4 MiB, TTL 30 seconds, drop-head. Each replica binds its own queue to `incidents.live`, `content.live`, and `notifications.live` only for subscriptions on that replica. It binds `control.#` from `auth.live` and `projects.live` at startup. Reference counts keep a shared key bound once; unbind is delayed 20 seconds after the final subscriber disconnects.

@@ -1,10 +1,10 @@
 import json
-from typing import Any, cast
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
 
-from src.broker import LiveBroker
+from src.core.rabbitmq.client import LiveBroker
 
 
 class Exchange:
@@ -16,6 +16,7 @@ class Queue:
     def __init__(self):
         self.bindings = []
         self.unbindings = []
+        self.consume = AsyncMock()
 
     async def bind(self, exchange, routing_key):
         self.bindings.append((exchange.name, routing_key))
@@ -28,21 +29,32 @@ class Queue:
 @pytest.mark.case(id="RT-008")
 async def test_replica_queue_is_exclusive_bounded_and_control_bound():
     queue = Queue()
+    channel = Mock(
+        set_qos=AsyncMock(),
+        declare_exchange=AsyncMock(side_effect=lambda name, *_args, **_kwargs: Exchange(name)),
+        declare_queue=AsyncMock(return_value=queue),
+    )
+    connection = Mock(channel=AsyncMock(return_value=channel), close=AsyncMock())
     broker = LiveBroker("amqp://guest:guest@localhost/")
-    broker._queue = cast(Any, queue)
-    broker._exchanges = {name: cast(Any, Exchange(name)) for name in broker.exchanges}
-    broker._ready.set()
-    await broker.bind_controls()
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr("aio_pika.connect", AsyncMock(return_value=connection))
+        await broker._connect()
     assert ("auth.live", "control.#") in queue.bindings
     assert ("projects.live", "control.#") in queue.bindings
     await broker.bind("incidents.live", f"project.{uuid4()}")
     assert queue.bindings[-1][0] == "incidents.live"
-    assert broker.queue_arguments == {
-        "x-max-length": 1000,
-        "x-max-length-bytes": 4194304,
-        "x-message-ttl": 30000,
-        "x-overflow": "drop-head",
-    }
+    channel.declare_queue.assert_awaited_once_with(
+        "",
+        durable=False,
+        exclusive=True,
+        auto_delete=True,
+        arguments={
+            "x-max-length": 1000,
+            "x-max-length-bytes": 4194304,
+            "x-message-ttl": 30000,
+            "x-overflow": "drop-head",
+        },
+    )
 
 
 @pytest.mark.case(id="RT-009")

@@ -3,7 +3,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from src.history import HttpHistory
+from src.core.incidents.client import IncidentsClient
 
 
 @pytest.mark.asyncio
@@ -27,7 +27,7 @@ async def test_history_uses_user_token_for_lookup_and_all_replay_pages():
         return httpx.Response(200, json={"project_id": str(project_id)})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
-        history = HttpHistory(http, "http://incidents")
+        history = IncidentsClient(http, "http://incidents")
         assert await history.project(investigation_id, "user-token") == project_id
         assert [
             item["sequence"]

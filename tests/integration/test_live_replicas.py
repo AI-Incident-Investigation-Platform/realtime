@@ -15,13 +15,23 @@ from aiip_kit.access.checker import AclCacheWriter, DragonflyAccessChecker
 from aiip_kit.access.model import AclSnapshot
 from aiormq.exceptions import ChannelNotFoundEntity
 from cryptography.hazmat.primitives.asymmetric import rsa
+from dishka import Provider, Scope, make_async_container, provide
+from opentelemetry.sdk.trace import TracerProvider
 from redis.asyncio import Redis
+from starlette.datastructures import State
 from testcontainers.core.container import DockerContainer
 
-from src.broker import LiveBroker
-from src.hub import Hub, Principal
-from src.main import create_app
-from src.security import ConnectionLeases, JwtAuthenticator, ProjectAccess
+from src.api.events.dto import ProjectSubscription
+from src.api.events.services.subscription_service import SubscriptionService
+from src.core.config import Config
+from src.core.di import providers
+from src.core.dragonfly.leases import ConnectionLeases
+from src.core.rabbitmq.bindings import BindingService
+from src.core.rabbitmq.client import LiveBroker
+from src.core.rabbitmq.enums import LiveExchange
+from src.core.security.dto import Principal
+from src.core.security.project_access import ProjectAccess
+from src.main import app
 
 
 class NoHistory:
@@ -109,11 +119,12 @@ class AsgiSocket:
 
 async def exercise_asgi_socket(
     redis: Redis,
-    broker: LiveBroker,
-    hub: Hub,
+    rabbit_url: str,
+    redis_url: str,
     exchange: aio_pika.abc.AbstractExchange,
     user_id: UUID,
     project_id: UUID,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session_id = uuid4()
     await redis.set(f"auth:session:{session_id}", "active", ex=60)
@@ -138,17 +149,38 @@ async def exercise_asgi_socket(
         assert request.url.path == "/jwks"
         return httpx.Response(200, json={"keys": [jwk]})
 
-    async with httpx.AsyncClient(transport=httpx.MockTransport(jwks)) as http:
-        app = create_app()
-        app.state.runtime = (
-            type("Settings", (), {"allowed_origins": ("http://testserver",)})(),
-            redis,
-            http,
-            broker,
-            hub,
-            JwtAuthenticator(http, redis, "http://auth/jwks", "auth", "aiip"),
-            ConnectionLeases(redis),
-        )
+    class TestHttpProvider(Provider):
+        @provide(scope=Scope.APP, override=True)
+        async def http(self) -> AsyncIterator[httpx.AsyncClient]:
+            async with httpx.AsyncClient(transport=httpx.MockTransport(jwks)) as http:
+                yield http
+
+    config = Config.model_validate(
+        {
+            "service": {"allowed_origins": ["http://testserver"]},
+            "rabbitmq": {"rabbitmq_url": rabbit_url, "unbind_delay": 0},
+            "dragonfly": {"redis_url": redis_url},
+            "auth": {
+                "jwks_url": "http://auth/jwks",
+                "auth_url": "http://auth",
+                "client_id": "realtime",
+                "client_secret": "test-secret",
+            },
+            "projects": {"projects_url": "http://projects"},
+            "incidents": {"incidents_url": "http://incidents"},
+        }
+    )
+    container = make_async_container(
+        *providers,
+        TestHttpProvider(),
+        context={Config: config, TracerProvider: TracerProvider(shutdown_on_exit=False)},
+    )
+    monkeypatch.setattr(app, "state", State({"dishka_container": container}))
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as http:
+            assert (await http.get("/ready")).json() == {"status": "ok"}
         denied_origin = AsgiSocket(app, origin="http://evil.test", token=token)
         assert await denied_origin.connect() == {
             "type": "websocket.close",
@@ -192,7 +224,9 @@ async def exercise_asgi_socket(
 
 @pytest.mark.asyncio
 @pytest.mark.case(id="RT-015")
-async def test_two_replicas_route_only_local_subscriptions_and_dragonfly_leases():
+async def test_two_replicas_route_only_local_subscriptions_and_dragonfly_leases(
+    monkeypatch: pytest.MonkeyPatch,
+):
     with (
         DockerContainer("rabbitmq:4-management-alpine")
         .with_env("RABBITMQ_DEFAULT_USER", "realtime_test")
@@ -219,7 +253,7 @@ async def test_two_replicas_route_only_local_subscriptions_and_dragonfly_leases(
                 name: await channel.declare_exchange(
                     name, aio_pika.ExchangeType.TOPIC, durable=True
                 )
-                for name in LiveBroker.exchanges
+                for name in LiveExchange
             }
             drop_queue = await channel.declare_queue(
                 "",
@@ -227,9 +261,9 @@ async def test_two_replicas_route_only_local_subscriptions_and_dragonfly_leases(
                 auto_delete=True,
                 arguments={"x-max-length": 1, "x-overflow": "drop-head"},
             )
-            await drop_queue.bind(exchanges["incidents.live"], routing_key="drop-head-proof")
+            await drop_queue.bind(exchanges[LiveExchange.INCIDENTS], routing_key="drop-head-proof")
             for body in (b"old", b"new"):
-                await exchanges["incidents.live"].publish(
+                await exchanges[LiveExchange.INCIDENTS].publish(
                     aio_pika.Message(body), routing_key="drop-head-proof"
                 )
             surviving = await drop_queue.get(timeout=2)
@@ -271,10 +305,12 @@ async def test_two_replicas_route_only_local_subscriptions_and_dragonfly_leases(
                 )
             access = ProjectAccess(DragonflyAccessChecker(redis, NoAclFallback()), redis)
             principal = Principal(user_id, session_id, "unused", int(time.time()) + 60)
-            hub_a = Hub(broker_a, access, NoHistory(), unbind_delay=0)
-            hub_b = Hub(broker_b, access, NoHistory(), unbind_delay=0)
-            await broker_a.start(hub_a.deliver, hub_a.broker_lost, hub_a.rebind)
-            await broker_b.start(hub_b.deliver, hub_b.broker_lost, hub_b.rebind)
+            bindings_a = BindingService(broker_a, unbind_delay=0)
+            bindings_b = BindingService(broker_b, unbind_delay=0)
+            hub_a = SubscriptionService(bindings_a, access, NoHistory())
+            hub_b = SubscriptionService(bindings_b, access, NoHistory())
+            await broker_a.start(hub_a.deliver, hub_a.broker_lost, bindings_a.restore)
+            await broker_b.start(hub_b.deliver, hub_b.broker_lost, bindings_b.restore)
             assert broker_a._queue is not None and broker_b._queue is not None
             assert broker_a._queue.name != broker_b._queue.name
             queue_names = [broker_a._queue.name, broker_b._queue.name]
@@ -286,19 +322,11 @@ async def test_two_replicas_route_only_local_subscriptions_and_dragonfly_leases(
                 (client_b1, hub_b, project_a),
                 (client_b2, hub_b, project_b),
             ):
-                await hub.subscribe(
-                    client,
-                    {
-                        "topic": "project",
-                        "action": "subscribe",
-                        "subscription_id": "p",
-                        "project_id": str(project_id),
-                    },
-                )
+                await hub.subscribe(client, ProjectSubscription("p", project_id))
                 assert (await client.outgoing.get())["type"] == "subscription.ack"
 
             event_a = {"type": "incident.created", "project_id": str(project_a)}
-            await exchanges["incidents.live"].publish(
+            await exchanges[LiveExchange.INCIDENTS].publish(
                 aio_pika.Message(json.dumps({"data": event_a}).encode()),
                 routing_key=f"project.{project_a}",
             )
@@ -307,7 +335,7 @@ async def test_two_replicas_route_only_local_subscriptions_and_dragonfly_leases(
             assert client_b2.outgoing.empty()
 
             event_b = {"type": "incident.updated", "project_id": str(project_b)}
-            await exchanges["incidents.live"].publish(
+            await exchanges[LiveExchange.INCIDENTS].publish(
                 aio_pika.Message(json.dumps({"data": event_b}).encode()),
                 routing_key=f"project.{project_b}",
             )
@@ -323,7 +351,7 @@ async def test_two_replicas_route_only_local_subscriptions_and_dragonfly_leases(
             assert await leases.renew(session_id, second)
             assert await leases.acquire(session_id) is not None
 
-            await exchanges["auth.live"].publish(
+            await exchanges[LiveExchange.AUTH].publish(
                 aio_pika.Message(json.dumps({"data": {"session_id": str(session_id)}}).encode()),
                 routing_key="control.session.revoked",
             )
@@ -331,7 +359,13 @@ async def test_two_replicas_route_only_local_subscriptions_and_dragonfly_leases(
                 lambda: all(c.close_code == 4403 for c in (client_a, client_b1, client_b2))
             )
             await exercise_asgi_socket(
-                redis, broker_a, hub_a, exchanges["incidents.live"], user_id, project_a
+                redis,
+                rabbit_url,
+                redis_url,
+                exchanges[LiveExchange.INCIDENTS],
+                user_id,
+                project_a,
+                monkeypatch,
             )
         finally:
             await broker_a.close()

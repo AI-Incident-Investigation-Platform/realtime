@@ -7,7 +7,7 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from src.security import JwtAuthenticator
+from src.core.security.authenticator import JwtAuthenticator
 
 
 @pytest.mark.asyncio

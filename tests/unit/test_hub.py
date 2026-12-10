@@ -3,7 +3,10 @@ from uuid import uuid4
 
 import pytest
 
-from src.hub import Hub, Principal
+from src.api.events.dto import InboxSubscription, InvestigationSubscription, ProjectSubscription
+from src.api.events.services.subscription_service import SubscriptionService
+from src.core.rabbitmq.bindings import BindingService
+from src.core.security.dto import Principal
 
 
 class Broker:
@@ -53,7 +56,7 @@ def setup():
     broker = Broker()
     access = Access()
     history = History(project_id)
-    hub = Hub(broker, access, history, unbind_delay=0)
+    hub = SubscriptionService(BindingService(broker, unbind_delay=0), access, history)
     principal = Principal(uuid4(), uuid4(), "token", 9999999999)
     return hub, broker, access, history, principal
 
@@ -74,16 +77,7 @@ async def test_bind_precedes_replay_and_ack_and_merges_live_event(setup):
         )
 
     broker.on_bind = publish_during_bind
-    await hub.subscribe(
-        client,
-        {
-            "action": "subscribe",
-            "topic": "investigation",
-            "subscription_id": "x",
-            "investigation_id": str(investigation_id),
-            "after_sequence": 0,
-        },
-    )
+    await hub.subscribe(client, InvestigationSubscription("x", investigation_id, 0))
     received = [client.outgoing.get_nowait() for _ in range(3)]
     assert [item["type"] for item in received] == [
         "investigation.started",
@@ -108,15 +102,7 @@ async def test_replay_delivers_history_larger_than_the_outgoing_queue(setup):
 
     async with asyncio.timeout(1):
         _, received = await asyncio.gather(
-            hub.subscribe(
-                client,
-                {
-                    "topic": "investigation",
-                    "subscription_id": "history",
-                    "investigation_id": str(uuid4()),
-                    "after_sequence": 0,
-                },
-            ),
+            hub.subscribe(client, InvestigationSubscription("history", uuid4(), 0)),
             receive(),
         )
 
@@ -132,15 +118,7 @@ async def test_one_binding_per_replica_and_revocation_stops_delivery(setup):
     hub, broker, access, history, principal = setup
     clients = [hub.add(principal), hub.add(principal)]
     for index, client in enumerate(clients):
-        await hub.subscribe(
-            client,
-            {
-                "action": "subscribe",
-                "topic": "project",
-                "subscription_id": str(index),
-                "project_id": str(history.project_id),
-            },
-        )
+        await hub.subscribe(client, ProjectSubscription(str(index), history.project_id))
         client.outgoing.get_nowait()
     assert len(broker.binds) == 4  # exact and descendants in both source exchanges
     await hub.deliver(
@@ -175,23 +153,8 @@ async def test_project_permission_cannot_read_investigation_events(setup):
     client = hub.add(principal)
     investigation_id = uuid4()
     with pytest.raises(PermissionError):
-        await hub.subscribe(
-            client,
-            {
-                "topic": "investigation",
-                "subscription_id": "i",
-                "investigation_id": str(investigation_id),
-                "after_sequence": 0,
-            },
-        )
-    await hub.subscribe(
-        client,
-        {
-            "topic": "project",
-            "subscription_id": "p",
-            "project_id": str(history.project_id),
-        },
-    )
+        await hub.subscribe(client, InvestigationSubscription("i", investigation_id, 0))
+    await hub.subscribe(client, ProjectSubscription("p", history.project_id))
     assert client.outgoing.get_nowait()["type"] == "subscription.ack"
     await hub.deliver(
         "incidents.live",
@@ -207,15 +170,7 @@ async def test_project_permission_cannot_read_investigation_events(setup):
 async def test_periodic_check_closes_access_revoked_without_new_events(setup):
     hub, _, access, history, principal = setup
     client = hub.add(principal)
-    await hub.subscribe(
-        client,
-        {
-            "action": "subscribe",
-            "topic": "project",
-            "subscription_id": "p",
-            "project_id": str(history.project_id),
-        },
-    )
+    await hub.subscribe(client, ProjectSubscription("p", history.project_id))
     access.allowed = False
     await hub.check_permissions(client)
     assert client.close_code == 4403
@@ -232,14 +187,7 @@ async def test_project_subscription_filters_report_material_even_on_root_route(
     hub, _, access, history, principal = setup
     access.report_allowed = report_allowed
     client = hub.add(principal)
-    await hub.subscribe(
-        client,
-        {
-            "topic": "project",
-            "subscription_id": "p",
-            "project_id": str(history.project_id),
-        },
-    )
+    await hub.subscribe(client, ProjectSubscription("p", history.project_id))
     assert client.outgoing.get_nowait()["type"] == "subscription.ack"
     key = f"project.{history.project_id}"
     if descendant:
@@ -272,15 +220,7 @@ async def test_replay_rechecks_report_access_after_fetch(setup, monkeypatch):
 
     monkeypatch.setattr(history, "pages_after", revoked_page)
     with pytest.raises(PermissionError):
-        await hub.subscribe(
-            client,
-            {
-                "topic": "investigation",
-                "subscription_id": "replay",
-                "investigation_id": str(uuid4()),
-                "after_sequence": 0,
-            },
-        )
+        await hub.subscribe(client, InvestigationSubscription("replay", uuid4(), 0))
     assert client.outgoing.empty()
     assert not client.subscriptions
     assert broker.binds
@@ -291,26 +231,15 @@ async def test_replay_rechecks_report_access_after_fetch(setup, monkeypatch):
 async def test_limits_and_subscription_ids(setup):
     hub, _, _, history, principal = setup
     client = hub.add(principal)
+    await hub.subscribe(client, ProjectSubscription("0", history.project_id))
+    client.outgoing.get_nowait()
     with pytest.raises(ValueError):
-        await hub.subscribe(
-            client,
-            {"action": "subscribe", "topic": "project", "subscription_id": "*", "project_id": "*"},
-        )
-    for index in range(10):
-        await hub.subscribe(
-            client,
-            {
-                "action": "subscribe",
-                "topic": "project",
-                "subscription_id": str(index),
-                "project_id": str(history.project_id),
-            },
-        )
+        await hub.subscribe(client, InboxSubscription("0"))
+    for index in range(1, 10):
+        await hub.subscribe(client, ProjectSubscription(str(index), history.project_id))
         client.outgoing.get_nowait()
     with pytest.raises(ValueError):
-        await hub.subscribe(
-            client, {"action": "subscribe", "topic": "inbox", "subscription_id": "extra"}
-        )
+        await hub.subscribe(client, InboxSubscription("extra"))
 
 
 @pytest.mark.asyncio
@@ -320,15 +249,7 @@ async def test_project_deletion_closes_every_member_but_removal_targets_one(setu
     other = Principal(uuid4(), uuid4(), "other-token", 9999999999)
     clients = [hub.add(principal), hub.add(other)]
     for client in clients:
-        await hub.subscribe(
-            client,
-            {
-                "action": "subscribe",
-                "topic": "project",
-                "subscription_id": "p",
-                "project_id": str(history.project_id),
-            },
-        )
+        await hub.subscribe(client, ProjectSubscription("p", history.project_id))
     await hub.deliver(
         "projects.live",
         "control.member.removed",
@@ -356,15 +277,6 @@ async def test_replay_rechecks_access_before_sending_history(setup):
 
     broker.on_bind = revoke_after_bind
     with pytest.raises(PermissionError):
-        await hub.subscribe(
-            client,
-            {
-                "action": "subscribe",
-                "topic": "investigation",
-                "subscription_id": "x",
-                "investigation_id": str(investigation_id),
-                "after_sequence": 0,
-            },
-        )
+        await hub.subscribe(client, InvestigationSubscription("x", investigation_id, 0))
     assert client.outgoing.empty()
     assert not client.subscriptions

@@ -5,26 +5,31 @@ from uuid import uuid4
 
 import pytest
 
-from src.hub import Client, Principal
-from src.socket import parse_command, serve_socket
+from src.api.events.connection import Client
+from src.api.events.dto import ProjectSubscription
+from src.api.events.parser import WebSocketCommandParser
+from src.api.events.services.socket_service import SocketService
+from src.core.security.dto import Principal
 
 
 @pytest.mark.case(id="RT-010")
 def test_frame_limit_and_exact_command_shape():
-    project_id = str(uuid4())
+    project_id = uuid4()
     command = {
         "action": "subscribe",
         "topic": "project",
         "subscription_id": "p",
-        "project_id": project_id,
+        "project_id": str(project_id),
     }
-    assert parse_command(json.dumps(command).encode()) == command
+    assert WebSocketCommandParser.parse(json.dumps(command).encode()) == ProjectSubscription(
+        "p", project_id
+    )
     with pytest.raises(ValueError):
-        parse_command(b"{" + b" " * 4096 + b"}")
+        WebSocketCommandParser.parse(b"{" + b" " * 4096 + b"}")
     with pytest.raises(ValueError):
-        parse_command(json.dumps({**command, "routing_key": "project.#"}).encode())
+        WebSocketCommandParser.parse(json.dumps({**command, "routing_key": "project.#"}).encode())
     with pytest.raises(ValueError):
-        parse_command(json.dumps({**command, "project_id": "*"}).encode())
+        WebSocketCommandParser.parse(json.dumps({**command, "project_id": "*"}).encode())
 
 
 @pytest.mark.asyncio
@@ -47,6 +52,7 @@ async def test_socket_does_not_flush_private_events_after_access_revocation() ->
     hub: Any = Mock(add=Mock(return_value=client), remove=AsyncMock())
     auth: Any = Mock(authenticate=AsyncMock(return_value=principal))
     leases: Any = Mock(acquire=AsyncMock(return_value=uuid4()), release=AsyncMock())
-    await serve_socket(ws, hub, auth, leases, {"https://app.test"})
+    service = SocketService(hub, auth, leases, frozenset({"https://app.test"}))
+    await service.serve(ws, "https://app.test", "test-token")
     ws.send_json.assert_not_awaited()
     ws.close.assert_awaited_once_with(code=4403)

@@ -5,7 +5,7 @@ import contextlib
 import json
 import logging
 from collections.abc import Awaitable, Callable
-from typing import Any, cast
+from typing import Any
 
 import aio_pika
 from aio_pika.abc import (
@@ -14,28 +14,17 @@ from aio_pika.abc import (
     AbstractIncomingMessage,
     AbstractQueue,
 )
-from aiormq.abc import FieldTable
+
+from src.core.rabbitmq.enums import LiveExchange
 
 log = logging.getLogger(__name__)
 
 
 class LiveBroker:
-    exchanges = (
-        "incidents.live",
-        "content.live",
-        "notifications.live",
-        "auth.live",
-        "projects.live",
-    )
-    queue_arguments = {
-        "x-max-length": 1000,
-        "x-max-length-bytes": 4 * 1024 * 1024,
-        "x-message-ttl": 30_000,
-        "x-overflow": "drop-head",
-    }
-
-    def __init__(self, url: str) -> None:
+    def __init__(self, url: str, *, timeout: float = 3.0, retry_delay: float = 2.0) -> None:
         self._url = url
+        self._timeout = timeout
+        self._retry_delay = retry_delay
         self._connection: AbstractConnection | None = None
         self._queue: AbstractQueue | None = None
         self._exchanges: dict[str, AbstractExchange] = {}
@@ -60,19 +49,24 @@ class LiveBroker:
         self._watch = asyncio.create_task(self._watch_connection())
 
     async def _connect(self) -> None:
-        self._connection = await aio_pika.connect(self._url, timeout=3)
+        self._connection = await aio_pika.connect(self._url, timeout=self._timeout)
         channel = await self._connection.channel()
         await channel.set_qos(prefetch_count=8)
         self._exchanges = {
             name: await channel.declare_exchange(name, aio_pika.ExchangeType.TOPIC, durable=True)
-            for name in self.exchanges
+            for name in LiveExchange
         }
         self._queue = await channel.declare_queue(
             "",
             durable=False,
             exclusive=True,
             auto_delete=True,
-            arguments=cast(FieldTable, self.queue_arguments),
+            arguments={
+                "x-max-length": 1000,
+                "x-max-length-bytes": 4 * 1024 * 1024,
+                "x-message-ttl": 30_000,
+                "x-overflow": "drop-head",
+            },
         )
         await self.bind_controls()
         await self._queue.consume(self._on_message, no_ack=False)
@@ -80,7 +74,7 @@ class LiveBroker:
 
     async def bind_controls(self) -> None:
         assert self._queue is not None
-        for name in ("auth.live", "projects.live"):
+        for name in (LiveExchange.AUTH, LiveExchange.PROJECTS):
             await self._queue.bind(self._exchanges[name], routing_key="control.#")
 
     async def bind(self, exchange: str, key: str) -> None:
@@ -107,7 +101,7 @@ class LiveBroker:
                     break
                 except OSError, aio_pika.AMQPException:
                     log.warning("Соединение с RabbitMQ потеряно")
-                    await asyncio.sleep(2)
+                    await asyncio.sleep(self._retry_delay)
 
     async def _on_message(self, message: AbstractIncomingMessage) -> None:
         async with message.process(requeue=False):
@@ -149,9 +143,12 @@ class LiveBroker:
         return event
 
     async def close(self) -> None:
-        if self._watch:
-            self._watch.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._watch
-        if self._connection:
-            await self._connection.close()
+        self._ready.clear()
+        try:
+            if self._watch is not None:
+                self._watch.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await self._watch
+        finally:
+            if self._connection is not None:
+                await self._connection.close()
