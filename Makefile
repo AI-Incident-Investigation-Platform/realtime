@@ -4,7 +4,7 @@ UV := uv
 CLUSTER := aiip
 CONTEXT := k3d-$(CLUSTER)
 KUBECTL := kubectl --context $(CONTEXT) -n apps
-IMAGE := aiip-realtime:$(shell date +%Y%m%d%H%M%S)
+TAG_FILE := .image-tag
 
 help:
 	@echo "config, check, lint-fix, test, test-integration, test-all, run, build, up, down, ps, logs"
@@ -37,16 +37,22 @@ run:
 	$(UV) run --frozen python -m src
 
 build:
-	docker build -q -t $(IMAGE) . >/dev/null
-	k3d image import $(IMAGE) -c $(CLUSTER)
+	@TAG=aiip-realtime:$$(date +%Y%m%d%H%M%S); \
+	docker build -q -t $$TAG . >/dev/null; \
+	k3d image import $$TAG -c $(CLUSTER); \
+	echo $$TAG > $(TAG_FILE); \
+	echo "собран $$TAG"
 
 secret:
 	@test -f config.toml || { echo "нужен config.toml: make config"; exit 1; }
 	@$(KUBECTL) create secret generic realtime --from-file=config.toml --dry-run=client -o yaml | $(KUBECTL) apply -f - >/dev/null
 
 deploy:
-	kubectl kustomize k8s | sed 's|aiip-realtime:latest|$(IMAGE)|' | kubectl --context $(CONTEXT) apply -f -
-	@$(KUBECTL) rollout status deploy/realtime --timeout=150s || { $(KUBECTL) rollout undo deploy/realtime; exit 1; }
+	@test -f $(TAG_FILE) || { echo "нет $(TAG_FILE): сначала make build"; exit 1; }
+	@grep -q "aiip-realtime:latest" k8s/realtime.yaml || { echo "в k8s/realtime.yaml нет aiip-realtime:latest — замена образа не сработает"; exit 1; }
+	@IMAGE=$$(cat $(TAG_FILE)); \
+	kubectl kustomize k8s | sed "s|aiip-realtime:latest|$$IMAGE|" | kubectl --context $(CONTEXT) apply -f -; \
+	$(KUBECTL) rollout status deploy/realtime --timeout=150s || { $(KUBECTL) rollout undo deploy/realtime; exit 1; }
 
 up: build secret deploy
 
