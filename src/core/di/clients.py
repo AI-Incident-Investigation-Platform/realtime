@@ -15,8 +15,10 @@ class ClientsProvider(Provider):
     scope = Scope.APP
 
     @provide
-    async def http(self, tracer: TracerProvider) -> AsyncIterator[httpx.AsyncClient]:
-        async with httpx.AsyncClient(timeout=3) as client:
+    async def http(
+        self, config: Config, tracer: TracerProvider
+    ) -> AsyncIterator[httpx.AsyncClient]:
+        async with httpx.AsyncClient(timeout=config.service.http_timeout) as client:
             HTTPXClientInstrumentor.instrument_client(client, tracer_provider=tracer)
             yield client
 

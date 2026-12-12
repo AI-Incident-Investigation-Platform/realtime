@@ -14,7 +14,10 @@ class RabbitMQProvider(Provider):
     async def broker(self, config: Config) -> AsyncIterator[LiveBroker]:
         settings = config.rabbitmq
         broker = LiveBroker(
-            settings.rabbitmq_url, timeout=settings.timeout, retry_delay=settings.retry_delay
+            settings.rabbitmq_url,
+            timeout=settings.timeout,
+            retry_delay=settings.retry_delay,
+            settings=settings,
         )
         try:
             yield broker

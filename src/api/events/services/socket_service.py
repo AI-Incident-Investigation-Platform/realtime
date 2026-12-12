@@ -10,6 +10,7 @@ from src.api.events.dto import UnsubscribeCommand
 from src.api.events.parser import WebSocketCommandParser
 from src.api.events.services.subscription_service import SubscriptionService
 from src.api.exc.events import FrameTooLargeError, SocketDisconnectedError
+from src.core.config import cfg
 from src.core.dragonfly.leases import ConnectionLeases
 from src.core.incidents.exc import HistoryNotFoundError, HistoryUnavailableError
 from src.core.security.authenticator import JwtAuthenticator
@@ -74,14 +75,14 @@ class SocketService:
         )
         try:
             while client.close_code is None and not any(task.done() for task in tasks):
-                await asyncio.sleep(0.2)
+                await asyncio.sleep(cfg.socket.drain_interval)
             for task in tasks:
                 if task.done() and not task.cancelled() and task.exception() is not None:
                     log.error("WebSocket task failed", exc_info=task.exception())
                     client.close_code = 1012
             if client.close_code is not None:
                 with suppress(TimeoutError):
-                    await asyncio.wait_for(sender, timeout=2)
+                    await asyncio.wait_for(sender, timeout=cfg.socket.sender_shutdown_timeout)
                 with suppress(SocketDisconnectedError, RuntimeError):
                     await socket.close(code=client.close_code)
         finally:
@@ -93,7 +94,9 @@ class SocketService:
     async def _send(socket: Socket, client: Client) -> None:
         while client.close_code is None:
             try:
-                event = await asyncio.wait_for(client.outgoing.get(), timeout=1)
+                event = await asyncio.wait_for(
+                    client.outgoing.get(), timeout=cfg.socket.outgoing_poll_timeout
+                )
             except TimeoutError:
                 continue
             if client.close_code in {4401, 4403}:
@@ -138,7 +141,7 @@ class SocketService:
         started = asyncio.get_running_loop().time()
         checks = 0
         while client.close_code is None:
-            await asyncio.sleep(5)
+            await asyncio.sleep(cfg.socket.lease_check_interval)
             if client.close_code is not None:
                 return
             if asyncio.get_running_loop().time() - started >= max_age:

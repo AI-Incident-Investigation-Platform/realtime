@@ -3,11 +3,12 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 
 class ServiceConfig(BaseModel):
+    http_timeout: float = Field(default=3, gt=0)
     allowed_origins: tuple[str, ...] = ("http://localhost", "https://localhost")
     host: str = "0.0.0.0"
     port: int = 8009
@@ -19,6 +20,10 @@ class RabbitMQConfig(BaseModel):
     timeout: float = 3.0
     retry_delay: float = 2.0
     unbind_delay: float = 20.0
+    prefetch_count: int = Field(default=8, ge=1)
+    queue_max_messages: int = Field(default=1000, ge=1)
+    queue_max_bytes: int = Field(default=4 * 1024 * 1024, ge=1)
+    queue_message_ttl_ms: int = Field(default=30_000, ge=1)
 
 
 class DragonflyConfig(BaseModel):
@@ -45,6 +50,13 @@ class IncidentsConfig(BaseModel):
     timeout: float = 3.0
 
 
+class SocketConfig(BaseModel):
+    drain_interval: float = 0.2
+    sender_shutdown_timeout: float = 2.0
+    outgoing_poll_timeout: float = 1.0
+    lease_check_interval: float = 5.0
+
+
 class Config(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="REALTIME_", env_nested_delimiter="__")
 
@@ -54,6 +66,7 @@ class Config(BaseSettings):
     auth: AuthConfig = AuthConfig()
     projects: ProjectsConfig = ProjectsConfig()
     incidents: IncidentsConfig = IncidentsConfig()
+    socket: SocketConfig = SocketConfig()
 
     def check_required(self) -> None:
         required = {

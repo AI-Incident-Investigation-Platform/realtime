@@ -1,9 +1,14 @@
 [service]
+http_timeout = 3
 allowed_origins = ["http://localhost", "https://localhost"]
 port = 8009
 # otlp_endpoint = "http://alloy.observability:4318"
 
 [rabbitmq]
+prefetch_count = 8
+queue_max_messages = 1000
+queue_max_bytes = 4194304
+queue_message_ttl_ms = 30000
 rabbitmq_url = "amqp://realtime:replace-me@rabbitmq.infra:5672/"
 
 [dragonfly]
@@ -22,3 +27,9 @@ projects_url = "http://projects.apps:8003"
 
 [incidents]
 incidents_url = "http://incidents.apps:8006"
+
+[socket]
+drain_interval = 0.2
+sender_shutdown_timeout = 2.0
+outgoing_poll_timeout = 1.0
+lease_check_interval = 5.0

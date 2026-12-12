@@ -15,16 +15,25 @@ from aio_pika.abc import (
     AbstractQueue,
 )
 
+from src.core.config.config import RabbitMQConfig
 from src.core.rabbitmq.enums import LiveExchange
 
 log = logging.getLogger(__name__)
 
 
 class LiveBroker:
-    def __init__(self, url: str, *, timeout: float = 3.0, retry_delay: float = 2.0) -> None:
+    def __init__(
+        self,
+        url: str,
+        *,
+        timeout: float = 3.0,
+        retry_delay: float = 2.0,
+        settings: RabbitMQConfig | None = None,
+    ) -> None:
         self._url = url
         self._timeout = timeout
         self._retry_delay = retry_delay
+        self._settings = settings or RabbitMQConfig()
         self._connection: AbstractConnection | None = None
         self._queue: AbstractQueue | None = None
         self._exchanges: dict[str, AbstractExchange] = {}
@@ -51,7 +60,7 @@ class LiveBroker:
     async def _connect(self) -> None:
         self._connection = await aio_pika.connect(self._url, timeout=self._timeout)
         channel = await self._connection.channel()
-        await channel.set_qos(prefetch_count=8)
+        await channel.set_qos(prefetch_count=self._settings.prefetch_count)
         self._exchanges = {
             name: await channel.declare_exchange(name, aio_pika.ExchangeType.TOPIC, durable=True)
             for name in LiveExchange
@@ -62,9 +71,9 @@ class LiveBroker:
             exclusive=True,
             auto_delete=True,
             arguments={
-                "x-max-length": 1000,
-                "x-max-length-bytes": 4 * 1024 * 1024,
-                "x-message-ttl": 30_000,
+                "x-max-length": self._settings.queue_max_messages,
+                "x-max-length-bytes": self._settings.queue_max_bytes,
+                "x-message-ttl": self._settings.queue_message_ttl_ms,
                 "x-overflow": "drop-head",
             },
         )
