@@ -8,7 +8,7 @@ from src.core.rabbitmq.bindings import Binding
 from src.core.security.dto import Principal
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class Client:
     principal: Principal
     outgoing: asyncio.Queue[dict[str, Any]] = field(default_factory=lambda: asyncio.Queue(64))
@@ -22,7 +22,7 @@ class Client:
             self.close_code = 1012
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class Subscription:
     client: Client
     subscription_id: str

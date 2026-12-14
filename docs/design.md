@@ -25,6 +25,22 @@ The live routing keys follow `backend/messaging.md`: `project.<project_id>`, `pr
 
 Alternative considered: a shared queue across replicas. That would load-balance each event to one replica and miss sockets on the others. A durable queue per replica would keep stale queues after crashes and accumulate events with no clients. Exclusive auto-delete queues match the live/replay contract.
 
+## 2026-12-14: local fan-out
+
+The replica indexes subscriptions by exact route before binding, so a live
+event during replay reaches its buffer. A descendant also looks up its project
+root. Each candidate must still match the exchange and binding. Detaching a
+subscription removes it before unbind; delivery checks its identity again
+after I/O because the socket may have reused the subscription ID.
+
+Callbacks for one exchange and routing key run in order. Each processes up
+to eight subscriptions concurrently, waiting for the group before continuing.
+With the default prefetch of eight this bounds live fan-out at 64 concurrent
+checks per replica. A full local queue closes only its socket. Project delivery
+uses the session check and permissions from the same `DragonflyAccessChecker`
+grant, including `report.read` filtering. Inbox still checks the session
+directly. No grant is retained between deliveries.
+
 ## Open integration points
 
 Report access is enforced by both route and event type: a project socket

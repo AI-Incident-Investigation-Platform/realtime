@@ -342,6 +342,21 @@ async def test_two_replicas_route_only_local_subscriptions_and_dragonfly_leases(
             assert await asyncio.wait_for(client_b2.outgoing.get(), 5) == event_b
             assert client_a.outgoing.empty() and client_b1.outgoing.empty()
 
+            expired = Principal(user_id, uuid4(), "unused", int(time.time()) + 60)
+            session_key = f"auth:session:{expired.session_id}"
+            await redis.set(session_key, "active", ex=60)
+            stale = hub_b.add(expired)
+            await hub_b.subscribe(stale, ProjectSubscription("p", project_b))
+            stale.outgoing.get_nowait()
+            await redis.delete(session_key)
+            await exchanges[LiveExchange.INCIDENTS].publish(
+                aio_pika.Message(json.dumps({"data": event_b}).encode()),
+                routing_key=f"project.{project_b}",
+            )
+            assert await asyncio.wait_for(client_b2.outgoing.get(), 5) == event_b
+            await wait_for(lambda: stale.close_code == 4403)
+            assert stale.outgoing.empty()
+
             leases = ConnectionLeases(redis, ttl_seconds=45, limit=2)
             first, second = await leases.acquire(session_id), await leases.acquire(session_id)
             assert first is not None and second is not None

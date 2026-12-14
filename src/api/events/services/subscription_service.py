@@ -3,8 +3,10 @@
 import asyncio
 import time
 from collections.abc import AsyncIterator
+from itertools import batched
 from typing import Any, Protocol
 from uuid import UUID
+from weakref import WeakValueDictionary
 
 from src.api.events.connection import Client, Subscription
 from src.api.events.dto import InvestigationSubscription, ProjectSubscription, SubscribeCommand
@@ -15,7 +17,12 @@ from src.core.security.dto import Principal
 
 
 class Access(Protocol):
-    async def require(self, principal: Principal, project_id: UUID, permission: str) -> None: ...
+    async def require(
+        self, principal: Principal, project_id: UUID, permission: str
+    ) -> frozenset[str]:
+        """Check the live session and permission together; return this grant's rights."""
+        ...
+
     async def live(self, principal: Principal) -> bool: ...
 
 
@@ -34,6 +41,8 @@ class SubscriptionService:
         self._access = access
         self._history = history
         self._clients: set[Client] = set()
+        self._routes: dict[str, set[Subscription]] = {}
+        self._deliveries: WeakValueDictionary[Binding, asyncio.Lock] = WeakValueDictionary()
 
     def add(self, principal: Principal) -> Client:
         client = Client(principal)
@@ -70,15 +79,18 @@ class SubscriptionService:
             topic = Topic.PROJECT
             project_id = command.project_id
             await self._access.require(client.principal, project_id, "project.read")
+            root = f"project.{project_id}"
+            routes = (root, f"{root}.#")
             bindings = tuple(
                 (exchange, key)
                 for exchange in (LiveExchange.INCIDENTS, LiveExchange.CONTENT)
-                for key in (f"project.{project_id}", f"project.{project_id}.#")
+                for key in routes
             )
         else:
             topic = Topic.INBOX
+            user_key = f"user.{client.principal.user_id}"
             bindings = tuple(
-                (exchange, f"user.{client.principal.user_id}")
+                (exchange, user_key)
                 for exchange in (LiveExchange.NOTIFICATIONS, LiveExchange.CONTENT)
             )
         sub = Subscription(
@@ -92,6 +104,8 @@ class SubscriptionService:
             last_sequence=after,
         )
         client.subscriptions[subscription_id] = sub
+        # Первый binding — точный ключ; у проекта он же корень для потомков.
+        self._routes.setdefault(bindings[0][1], set()).add(sub)
         bound: list[Binding] = []
         try:
             for binding in bindings:
@@ -124,8 +138,9 @@ class SubscriptionService:
             else:
                 client.offer({"type": "subscription.ack", "subscription_id": subscription_id})
         except BaseException:
-            sub.bindings = tuple(bound)
-            await self.unsubscribe(client, subscription_id)
+            self._detach(sub)
+            for binding in bound:
+                await self._bindings.release(binding)
             raise
 
     async def _replay_buffered(self, sub: Subscription) -> None:
@@ -157,67 +172,92 @@ class SubscriptionService:
             raise PermissionError("connection stalled during replay") from exc
 
     async def unsubscribe(self, client: Client, subscription_id: str) -> None:
-        sub = client.subscriptions.pop(subscription_id, None)
+        sub = client.subscriptions.get(subscription_id)
         if sub is None:
             return
+        self._detach(sub)
         for binding in sub.bindings:
             await self._bindings.release(binding)
+
+    def _detach(self, sub: Subscription) -> None:
+        del sub.client.subscriptions[sub.subscription_id]
+        route = sub.bindings[0][1]
+        subscribers = self._routes[route]
+        subscribers.remove(sub)
+        if not subscribers:
+            del self._routes[route]
 
     async def deliver(self, exchange: str, key: str, event: dict[str, Any]) -> None:
         if key.startswith("control."):
             await self._control(key, event)
             return
-        for client in tuple(self._clients):
-            if client.close_code is not None:
-                continue
-            for sub in tuple(client.subscriptions.values()):
-                if not any(
-                    name == exchange and self._matches(pattern, key)
-                    for name, pattern in sub.bindings
-                ):
-                    continue
-                if not await self._access.live(client.principal):
-                    client.close_code = 4403
-                    break
-                if sub.project_id is not None:
-                    permission = "report.read" if sub.investigation_id else "project.read"
-                    try:
-                        await self._access.require(client.principal, sub.project_id, permission)
-                    except PermissionError:
-                        client.close_code = 4403
-                        break
-                    if (
-                        sub.topic == Topic.PROJECT
-                        and exchange == LiveExchange.INCIDENTS
-                        and (
-                            key.startswith(f"project.{sub.project_id}.investigation.")
-                            or event.get("type") not in {"incident.created", "incident.updated"}
-                        )
-                    ):
-                        try:
-                            await self._access.require(
-                                client.principal, sub.project_id, "report.read"
-                            )
-                        except PermissionError:
-                            continue
-                if sub.catching_up:
-                    if len(sub.buffered) >= 64:
-                        client.offer({"type": "resync_required", "reason": "overflow"})
-                        client.close_code = 1012
-                    else:
-                        sub.buffered.append(event)
-                elif sub.investigation_id is not None:
-                    seq = event.get("sequence")
-                    if type(seq) is not int or seq <= sub.last_sequence:
-                        continue
-                    if seq != sub.last_sequence + 1:
-                        client.offer({"type": "resync_required", "reason": "overflow"})
-                        client.close_code = 1012
-                    else:
-                        sub.last_sequence = seq
-                        client.offer(event)
+        targets = list(self._routes.get(key, ()))
+        parts = key.split(".", 2)
+        if len(parts) == 3 and parts[0] == "project":
+            targets.extend(self._routes.get(f"project.{parts[1]}", ()))
+        if not targets:
+            return
+        # RabbitMQ вызывает обработчики параллельно, но sequence внутри маршрута строгий.
+        async with self._deliveries.setdefault((exchange, key), asyncio.Lock()):
+            for batch in batched(targets, 8, strict=False):
+                if len(batch) == 1:
+                    await self._deliver_one(batch[0], exchange, key, event)
                 else:
-                    client.offer(event)
+                    async with asyncio.TaskGroup() as group:
+                        for sub in batch:
+                            group.create_task(self._deliver_one(sub, exchange, key, event))
+
+    async def _deliver_one(
+        self, sub: Subscription, exchange: str, key: str, event: dict[str, Any]
+    ) -> None:
+        client = sub.client
+        if client.close_code is not None or not any(
+            name == exchange and self._matches(pattern, key) for name, pattern in sub.bindings
+        ):
+            return
+        if sub.project_id is None:
+            if not await self._access.live(client.principal):
+                client.close_code = 4403
+                return
+        else:
+            permission = "report.read" if sub.investigation_id else "project.read"
+            try:
+                rights = await self._access.require(client.principal, sub.project_id, permission)
+            except PermissionError:
+                client.close_code = 4403
+                return
+            if (
+                sub.topic == Topic.PROJECT
+                and exchange == LiveExchange.INCIDENTS
+                and "report.read" not in rights
+                and (
+                    key.startswith(f"project.{sub.project_id}.investigation.")
+                    or event.get("type") not in {"incident.created", "incident.updated"}
+                )
+            ):
+                return
+        if (
+            client.close_code is not None
+            or client.subscriptions.get(sub.subscription_id) is not sub
+        ):
+            return
+        if sub.catching_up:
+            if len(sub.buffered) >= 64:
+                client.offer({"type": "resync_required", "reason": "overflow"})
+                client.close_code = 1012
+            else:
+                sub.buffered.append(event)
+            return
+        if sub.investigation_id is not None:
+            seq = event.get("sequence")
+            if type(seq) is not int or seq <= sub.last_sequence:
+                return
+            if seq != sub.last_sequence + 1:
+                client.offer({"type": "resync_required", "reason": "overflow"})
+                client.close_code = 1012
+                return
+            sub.last_sequence = seq
+        client.offer(event)
 
     async def _control(self, key: str, event: dict[str, Any]) -> None:
         data = event.get("data", event)

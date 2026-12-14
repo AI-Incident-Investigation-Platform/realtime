@@ -32,6 +32,9 @@ class Access:
     async def require(self, principal, project_id, permission):
         if not self.allowed or (permission == "report.read" and not self.report_allowed):
             raise PermissionError
+        return frozenset(
+            {"project.read", "report.read"} if self.report_allowed else {"project.read"}
+        )
 
     async def live(self, principal):
         return self.allowed
@@ -134,6 +137,45 @@ async def test_one_binding_per_replica_and_revocation_stops_delivery(setup):
         {"type": "incident.updated", "project_id": str(history.project_id)},
     )
     assert all(client.close_code == 4403 for client in clients)
+
+
+@pytest.mark.asyncio
+@pytest.mark.case(id="RT-024")
+async def test_ordered_fanout_isolates_full_queue_and_replaced_subscription(setup, monkeypatch):
+    hub, _, access, history, principal = setup
+    investigation = uuid4()
+    key = f"project.{history.project_id}.investigation.{investigation}"
+    command = InvestigationSubscription("i", investigation, 0)
+    fast, slow, replaced = (hub.add(principal) for _ in range(3))
+    for client in (fast, slow, replaced):
+        await hub.subscribe(client, command)
+        client.outgoing.get_nowait()
+    while not slow.outgoing.full():
+        slow.offer({"type": "heartbeat"})
+
+    started, resume = asyncio.Event(), asyncio.Event()
+    require = access.require
+
+    async def blocked_check(*args):
+        started.set()
+        await resume.wait()
+        return await require(*args)
+
+    monkeypatch.setattr(access, "require", blocked_check)
+    first = asyncio.create_task(hub.deliver("incidents.live", key, {"sequence": 1}))
+    await asyncio.wait_for(started.wait(), 1)
+    monkeypatch.setattr(access, "require", require)
+    second = asyncio.create_task(hub.deliver("incidents.live", key, {"sequence": 2}))
+    await asyncio.sleep(0)
+    await hub.unsubscribe(replaced, "i")
+    await hub.subscribe(replaced, InboxSubscription("i"))
+    resume.set()
+    await asyncio.wait_for(asyncio.gather(first, second), 1)
+    assert fast.close_code is None
+    assert [fast.outgoing.get_nowait()["sequence"] for _ in range(2)] == [1, 2]
+    assert slow.close_code == 1012
+    assert replaced.outgoing.get_nowait()["type"] == "subscription.ack"
+    assert replaced.outgoing.empty() and replaced.close_code is None
 
 
 @pytest.mark.asyncio

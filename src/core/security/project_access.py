@@ -13,11 +13,14 @@ class ProjectAccess:
         self._checker = checker
         self._redis = redis
 
-    async def require(self, principal: Principal, project_id: UUID, permission: str) -> None:
+    async def require(
+        self, principal: Principal, project_id: UUID, permission: str
+    ) -> frozenset[str]:
         try:
-            await self._checker.require(
+            grant = await self._checker.require(
                 AclPrincipal(principal.user_id, principal.session_id), project_id, permission
             )
+            return grant.permissions
         except (NotAuthenticatedError, PermissionDeniedError, ProjectNotFoundError) as exc:
             raise PermissionError("access revoked") from exc
 
