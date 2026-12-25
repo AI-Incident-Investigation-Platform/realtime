@@ -1,10 +1,13 @@
 import asyncio
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
 
 from src.api.events.dto import InboxSubscription, InvestigationSubscription, ProjectSubscription
+from src.api.events.services.socket_service import SocketService
 from src.api.events.services.subscription_service import SubscriptionService
+from src.core.config import cfg
 from src.core.rabbitmq.bindings import BindingService
 from src.core.security.dto import Principal
 
@@ -62,6 +65,65 @@ def setup():
     hub = SubscriptionService(BindingService(broker, unbind_delay=0), access, history)
     principal = Principal(uuid4(), uuid4(), "token", 9999999999)
     return hub, broker, access, history, principal
+
+
+@pytest.mark.asyncio
+@pytest.mark.case(id="RT-025")
+@pytest.mark.parametrize("case", ["delayed", "lost", "replaced", "revoked"])
+async def test_renewal_allows_in_flight_delivery(setup, monkeypatch, case):
+    hub, _, access, _, principal = setup
+    client = hub.add(principal)
+    await hub.subscribe(client, InboxSubscription("i"))
+    assert client.outgoing.get_nowait()["type"] == "subscription.ack"
+    sub = client.subscriptions["i"]
+    sub.revision = 0
+    monkeypatch.setattr(cfg.socket, "lease_check_interval", 0.001)
+
+    renewed = asyncio.Event()
+
+    class Leases:
+        calls = 0
+
+        async def renew_and_read(self, session, connection, routes):
+            self.calls += 1
+            if self.calls == 3:
+                renewed.set()
+                await asyncio.Future()
+            if self.calls == 2:
+                assert client.outgoing.empty()
+                if case == "delayed":
+                    await hub.deliver(
+                        "notifications.live", sub.route, {"type": "inbox.changed"}, revision=1
+                    )
+                elif case == "replaced":
+                    await hub.unsubscribe(client, "i")
+                    await hub.subscribe(client, InboxSubscription("i"))
+                    assert client.outgoing.get_nowait()["type"] == "subscription.ack"
+                elif case == "revoked":
+                    access.allowed = False
+            return [1]
+
+    service = SocketService(hub, Mock(), Mock(wraps=Leases()), frozenset())
+    task = asyncio.create_task(service._maintain(client, "c"))
+    try:
+        if case == "revoked":
+            await asyncio.wait_for(task, 1)
+        else:
+            await asyncio.wait_for(renewed.wait(), 1)
+    finally:
+        if not task.done():
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+    if case == "lost":
+        assert client.outgoing.get_nowait() == {"type": "resync_required", "reason": "gap"}
+    elif case == "delayed":
+        assert client.outgoing.get_nowait()["type"] == "inbox.changed"
+    elif case == "revoked":
+        assert client.close_code == 4403
+    else:
+        assert client.subscriptions["i"] is not sub
+    assert client.outgoing.empty()
 
 
 @pytest.mark.asyncio

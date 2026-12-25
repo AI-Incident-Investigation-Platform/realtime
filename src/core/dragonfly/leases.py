@@ -1,6 +1,7 @@
 import time
 from uuid import UUID, uuid4
 
+from aiip_kit.messaging.publisher import revision_key
 from redis.asyncio import Redis
 
 from src.core.dragonfly.lease_scripts import ACQUIRE, RENEW
@@ -28,17 +29,26 @@ class ConnectionLeases:
         return connection_id if acquired == 1 else None
 
     async def renew(self, session_id: UUID, connection_id: str) -> bool:
+        return await self.renew_and_read(session_id, connection_id, []) is not None
+
+    async def revision(self, route: str) -> int:
+        return int(await self._redis.get(revision_key(route)) or 0)
+
+    async def renew_and_read(
+        self, session_id: UUID, connection_id: str, routes: list[str]
+    ) -> list[int] | None:
         now = int(time.time())
         renewed = await self._redis.eval(
             RENEW,
-            1,
+            1 + len(routes),
             f"realtime:session:{session_id}",
+            *(revision_key(route) for route in routes),
             connection_id,
             now,
             now + self._ttl_seconds,
             self._ttl_seconds * 2,
         )
-        return renewed == 1
+        return list(renewed) if isinstance(renewed, list) else None
 
     async def release(self, session_id: UUID, connection_id: str) -> None:
         await self._redis.zrem(f"realtime:session:{session_id}", connection_id)

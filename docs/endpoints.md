@@ -17,4 +17,4 @@ even on the root project routing key. Rights are rechecked at delivery.
 
 Frames are limited to 4 KiB, subscriptions to 10 per socket, and the outgoing queue to 64 events. The service enforces two sockets per auth session through Dragonfly leases.
 
-Project and inbox events have no stream sequence. RabbitMQ `drop-head` can silently discard them, including the most recent update before traffic stops; `resync_required` is sent only for detected broker loss or gateway buffer overflow. Clients should periodically refresh project lists and inbox counts via the owners' REST APIs while the socket remains connected.
+After each project or inbox `subscription.ack`, fetch authoritative state via REST. Repeat on `resync_required` (`gap`, `broker_lost`, `overflow`). Coalesce invalidations during fetch and repeat once if dirty. Resume investigations from the last applied sequence on reconnect. Live revisions stay internal and are not REST cursors.

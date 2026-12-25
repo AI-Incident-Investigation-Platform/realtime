@@ -11,6 +11,7 @@ from weakref import WeakValueDictionary
 from src.api.events.connection import Client, Subscription
 from src.api.events.dto import InvestigationSubscription, ProjectSubscription, SubscribeCommand
 from src.api.events.enums import Topic
+from src.core.dragonfly.leases import ConnectionLeases
 from src.core.rabbitmq.bindings import Binding, BindingService
 from src.core.rabbitmq.enums import LiveExchange
 from src.core.security.dto import Principal
@@ -36,7 +37,14 @@ class History(Protocol):
 class SubscriptionService:
     """Управляет подписками и доставкой событий локальным WebSocket-клиентам."""
 
-    def __init__(self, bindings: BindingService, access: Access, history: History) -> None:
+    def __init__(
+        self,
+        bindings: BindingService,
+        access: Access,
+        history: History,
+        leases: ConnectionLeases | None = None,
+    ) -> None:
+        self._leases = leases
         self._bindings = bindings
         self._access = access
         self._history = history
@@ -111,6 +119,8 @@ class SubscriptionService:
             for binding in bindings:
                 await self._bindings.acquire(binding)
                 bound.append(binding)
+            if self._leases is not None:
+                sub.revision = await self._leases.revision(sub.route)
             if investigation_id is not None:
                 assert project_id is not None
                 async for page in self._history.pages_after(
@@ -139,8 +149,7 @@ class SubscriptionService:
                 client.offer({"type": "subscription.ack", "subscription_id": subscription_id})
         except BaseException:
             self._detach(sub)
-            for binding in bound:
-                await self._bindings.release(binding)
+            await self._release(bound)
             raise
 
     async def _replay_buffered(self, sub: Subscription) -> None:
@@ -166,7 +175,7 @@ class SubscriptionService:
         try:
             async with asyncio.timeout(2):
                 await client.outgoing.put(event)
-        except TimeoutError as exc:
+        except (TimeoutError, asyncio.QueueShutDown) as exc:
             if client.close_code is None:
                 client.close_code = 1012
             raise PermissionError("connection stalled during replay") from exc
@@ -176,8 +185,15 @@ class SubscriptionService:
         if sub is None:
             return
         self._detach(sub)
-        for binding in sub.bindings:
-            await self._bindings.release(binding)
+        await self._release(sub.bindings)
+
+    async def _release(self, bindings: list[Binding] | tuple[Binding, ...]) -> None:
+        releases = asyncio.gather(*(self._bindings.release(binding) for binding in bindings))
+        try:
+            await asyncio.shield(releases)
+        except asyncio.CancelledError:
+            await releases
+            raise
 
     def _detach(self, sub: Subscription) -> None:
         del sub.client.subscriptions[sub.subscription_id]
@@ -187,7 +203,14 @@ class SubscriptionService:
         if not subscribers:
             del self._routes[route]
 
-    async def deliver(self, exchange: str, key: str, event: dict[str, Any]) -> None:
+    async def deliver(
+        self,
+        exchange: str,
+        key: str,
+        event: dict[str, Any],
+        revision: int | None = None,
+        project_revision: int | None = None,
+    ) -> None:
         if key.startswith("control."):
             await self._control(key, event)
             return
@@ -199,6 +222,13 @@ class SubscriptionService:
             return
         # RabbitMQ вызывает обработчики параллельно, но sequence внутри маршрута строгий.
         async with self._deliveries.setdefault((exchange, key), asyncio.Lock()):
+            for sub in targets:
+                current = revision if key == sub.route else project_revision
+                if current is not None and sub.revision is not None:
+                    if current != sub.revision + 1 and not sub.catching_up:
+                        sub.reconcile(current)
+                    else:
+                        sub.revision = current
             for batch in batched(targets, 8, strict=False):
                 if len(batch) == 1:
                     await self._deliver_one(batch[0], exchange, key, event)
@@ -281,6 +311,7 @@ class SubscriptionService:
     async def broker_lost(self) -> None:
         for client in tuple(self._clients):
             client.offer({"type": "resync_required", "reason": "broker_lost"})
+            client.close_code = 1012
 
     async def check_permissions(self, target: Client | None = None) -> None:
         for client in (target,) if target is not None else tuple(self._clients):
@@ -291,7 +322,7 @@ class SubscriptionService:
             elif not await self._access.live(client.principal):
                 client.close_code = 4403
             else:
-                for sub in client.subscriptions.values():
+                for sub in tuple(client.subscriptions.values()):
                     if sub.project_id is not None:
                         try:
                             await self._access.require(

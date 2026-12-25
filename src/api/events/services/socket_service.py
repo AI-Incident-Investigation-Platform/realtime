@@ -72,17 +72,21 @@ class SocketService:
             sender,
             asyncio.create_task(self._receive(socket, client)),
             asyncio.create_task(self._maintain(client, connection_id)),
+            client.closing,
         )
         try:
-            while client.close_code is None and not any(task.done() for task in tasks):
-                await asyncio.sleep(cfg.socket.drain_interval)
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in tasks:
                 if task.done() and not task.cancelled() and task.exception() is not None:
                     log.error("WebSocket task failed", exc_info=task.exception())
                     client.close_code = 1012
             if client.close_code is not None:
-                with suppress(TimeoutError):
-                    await asyncio.wait_for(sender, timeout=cfg.socket.sender_shutdown_timeout)
+                if client.close_code in {4401, 4403}:
+                    sender.cancel()
+                    await asyncio.gather(sender, return_exceptions=True)
+                elif not sender.done():
+                    with suppress(TimeoutError, SocketDisconnectedError):
+                        await asyncio.wait_for(sender, timeout=cfg.socket.sender_shutdown_timeout)
                 with suppress(SocketDisconnectedError, RuntimeError):
                     await socket.close(code=client.close_code)
         finally:
@@ -92,18 +96,14 @@ class SocketService:
 
     @staticmethod
     async def _send(socket: Socket, client: Client) -> None:
-        while client.close_code is None:
+        while True:
             try:
-                event = await asyncio.wait_for(
-                    client.outgoing.get(), timeout=cfg.socket.outgoing_poll_timeout
-                )
-            except TimeoutError:
-                continue
+                event = await client.outgoing.get()
+            except asyncio.QueueShutDown:
+                return
             if client.close_code in {4401, 4403}:
                 return
             await socket.send_json(event)
-        while client.close_code not in {4401, 4403} and not client.outgoing.empty():
-            await socket.send_json(client.outgoing.get_nowait())
 
     async def _receive(self, socket: Socket, client: Client) -> None:
         while client.close_code is None:
@@ -146,10 +146,27 @@ class SocketService:
                 return
             if asyncio.get_running_loop().time() - started >= max_age:
                 client.close_code = 1012
-            elif not await self._leases.renew(client.principal.session_id, connection_id):
-                client.close_code = 4403
             else:
+                watched = [
+                    (sub, sub.revision)
+                    for sub in client.subscriptions.values()
+                    if sub.revision is not None and not sub.catching_up
+                ]
+                revisions = await self._leases.renew_and_read(
+                    client.principal.session_id, connection_id, [sub.route for sub, _ in watched]
+                )
+                if revisions is None:
+                    client.close_code = 4403
+                    return
                 await self._subscriptions.check_permissions(client)
+                if client.close_code is not None:
+                    return
+                for (sub, before), current in zip(watched, revisions, strict=True):
+                    if (
+                        client.subscriptions.get(sub.subscription_id) is sub
+                        and sub.revision == before
+                    ):
+                        sub.observe_marker(current)
                 checks += 1
                 if checks % 3 == 0:
                     client.offer(

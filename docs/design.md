@@ -41,6 +41,14 @@ uses the session check and permissions from the same `DragonflyAccessChecker`
 grant, including `report.read` filtering. Inbox still checks the session
 directly. No grant is retained between deliveries.
 
+## 2026-12-23: socket shutdown
+
+The supervisor waits for task completion or a close signal. Shutting down the
+bounded queue wakes an idle sender immediately. Revocation discards queued
+events and cancels a blocked sender; normal shutdown allows a bounded drain.
+This replaces periodic task and queue checks. Lease renewal, permission
+checks and heartbeats keep their independent deadlines.
+
 ## Open integration points
 
 Report access is enforced by both route and event type: a project socket
@@ -52,4 +60,8 @@ routes and revocation.
 
 The current implementation expects auth and projects to issue service credentials. A temporary two-replica RabbitMQ/Dragonfly integration test verifies separate queues, routing, control revocation, lease limits, and queue auto-delete. The same test drives `/ws/v1/events` through ASGI with a signed cookie and allowed Origin, checks rejected handshakes, subscribes, receives the ack and a live event, disconnects, and reconnects. A reverse-proxy network handshake and deployment in k3d remain to be run. The `EventsPage.next_cursor` signals that replay must continue from the last returned sequence. Requests use the supported maximum of 100 events per page.
 
-Live queue overflow at the broker uses drop-head. RabbitMQ silently removes the oldest queued messages; the consumer receives neither a gap marker nor an overflow notification. Investigation sequence gaps trigger `resync_required`. Project and inbox events have no stream sequence or revision, so a delivered event cannot prove that earlier events were missed, and loss of the final event can leave the browser stale indefinitely while the socket stays connected. `resync_required` covers detected broker disconnection and gateway buffer overflow, not broker-side drop-head. Clients must periodically re-fetch project lists and inbox counts through the owners' REST endpoints even while connected; reconnect and broker-loss re-fetches are additional recovery points. A reliable on-demand gap detector requires a monotonic stream revision in those producer contracts (or an explicit broker overflow signal), which realtime cannot synthesize from the current messages.
+Redis route revisions detect silent drop-head and TTL losses. Read the initial marker after binding and before ACK/replay. Compare the AMQP revision for each exact route (including the parent marker for investigation children) and compare again inside the existing lease renewal Lua call.
+
+The marker is advanced before broker publication. A mismatch at renewal records the subscription's local revision. If delivery has made no progress and the next renewal still finds a mismatch, request resync. This state belongs to one subscription and cannot carry over to a replacement with the same ID. A gap between received revisions still triggers immediate resync. Reordering and unconfirmed attempts can cause conservative resync. A revision is not a commit sequence.
+
+Lost broker connections close sockets with 1012 so REST refresh occurs after binding again. Markers expire after two hours, longer than the socket lifetime. Detection assumes all publishers participate and Dragonfly retains the markers; disconnected clients must reconnect and fetch after ACK.

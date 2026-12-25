@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import aio_pika
+from aiip_kit.messaging.publisher import LIVE_REVISION, PROJECT_REVISION
 from aio_pika.abc import (
     AbstractConnection,
     AbstractExchange,
@@ -39,7 +40,9 @@ class LiveBroker:
         self._exchanges: dict[str, AbstractExchange] = {}
         self._ready = asyncio.Event()
         self._watch: asyncio.Task[None] | None = None
-        self._deliver: Callable[[str, str, dict[str, Any]], Awaitable[None]] | None = None
+        self._deliver: (
+            Callable[[str, str, dict[str, Any], int | None, int | None], Awaitable[None]] | None
+        ) = None
         self._on_loss: Callable[[], Awaitable[None]] | None = None
         self._on_restore: Callable[[], Awaitable[None]] | None = None
 
@@ -49,7 +52,7 @@ class LiveBroker:
 
     async def start(
         self,
-        deliver: Callable[[str, str, dict[str, Any]], Awaitable[None]],
+        deliver: Callable[[str, str, dict[str, Any], int | None, int | None], Awaitable[None]],
         on_loss: Callable[[], Awaitable[None]],
         on_restore: Callable[[], Awaitable[None]],
     ) -> None:
@@ -120,7 +123,21 @@ class LiveBroker:
                 log.warning("Получено некорректное live-событие")
                 return
             if self._deliver and message.exchange and message.routing_key:
-                await self._deliver(message.exchange, message.routing_key, event)
+                raw = (message.headers or {}).get(LIVE_REVISION)
+                try:
+                    revision = int(str(raw)) if raw is not None else None
+                    parent = (message.headers or {}).get(PROJECT_REVISION)
+                    await self._deliver(
+                        message.exchange,
+                        message.routing_key,
+                        event,
+                        revision,
+                        int(str(parent)) if parent is not None else None,
+                    )
+                except Exception:
+                    if self._on_loss:
+                        await self._on_loss()
+                    log.error("Не удалось доставить live-событие")
 
     @staticmethod
     def payload(body: bytes) -> dict[str, Any]:

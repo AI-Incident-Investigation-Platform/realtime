@@ -29,7 +29,5 @@ projects_url = "http://projects.apps:8003"
 incidents_url = "http://incidents.apps:8006"
 
 [socket]
-drain_interval = 0.2
 sender_shutdown_timeout = 2.0
-outgoing_poll_timeout = 1.0
 lease_check_interval = 5.0

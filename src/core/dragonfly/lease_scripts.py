@@ -13,5 +13,9 @@ local expiry = redis.call('ZSCORE', KEYS[1], ARGV[1])
 if not expiry or tonumber(expiry) <= tonumber(ARGV[2]) then return 0 end
 redis.call('ZADD', KEYS[1], tonumber(ARGV[3]), ARGV[1])
 redis.call('EXPIRE', KEYS[1], tonumber(ARGV[4]))
-return 1
+local revisions = {}
+for i = 2, #KEYS do
+    revisions[i-1] = tonumber(redis.call('GET', KEYS[i]) or '0')
+end
+return revisions
 """

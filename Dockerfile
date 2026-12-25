@@ -2,9 +2,11 @@ FROM python:3.14.8-slim AS builder
 COPY --from=ghcr.io/astral-sh/uv:0.13.1 /uv /uvx /bin/
 WORKDIR /app
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
+COPY --from=kit /pyproject.toml /app/aiip-kit/
+COPY --from=kit /aiip_kit /app/aiip-kit/aiip_kit
 COPY pyproject.toml uv.lock ./realtime/
 WORKDIR /app/realtime
-RUN uv sync --frozen --no-dev
+RUN uv sync --frozen --no-dev --no-editable
 COPY src ./src
 
 FROM python:3.14.8-slim

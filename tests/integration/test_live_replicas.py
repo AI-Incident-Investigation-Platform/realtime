@@ -13,6 +13,7 @@ import jwt
 import pytest
 from aiip_kit.access.checker import AclCacheWriter, DragonflyAccessChecker
 from aiip_kit.access.model import AclSnapshot
+from aiip_kit.messaging.publisher import revision_key
 from aiormq.exceptions import ChannelNotFoundEntity
 from cryptography.hazmat.primitives.asymmetric import rsa
 from dishka import Provider, Scope, make_async_container, provide
@@ -307,8 +308,9 @@ async def test_two_replicas_route_only_local_subscriptions_and_dragonfly_leases(
             principal = Principal(user_id, session_id, "unused", int(time.time()) + 60)
             bindings_a = BindingService(broker_a, unbind_delay=0)
             bindings_b = BindingService(broker_b, unbind_delay=0)
-            hub_a = SubscriptionService(bindings_a, access, NoHistory())
-            hub_b = SubscriptionService(bindings_b, access, NoHistory())
+            leases = ConnectionLeases(redis, ttl_seconds=45, limit=2)
+            hub_a = SubscriptionService(bindings_a, access, NoHistory(), leases)
+            hub_b = SubscriptionService(bindings_b, access, NoHistory(), leases)
             await broker_a.start(hub_a.deliver, hub_a.broker_lost, bindings_a.restore)
             await broker_b.start(hub_b.deliver, hub_b.broker_lost, bindings_b.restore)
             assert broker_a._queue is not None and broker_b._queue is not None
@@ -357,13 +359,26 @@ async def test_two_replicas_route_only_local_subscriptions_and_dragonfly_leases(
             await wait_for(lambda: stale.close_code == 4403)
             assert stale.outgoing.empty()
 
-            leases = ConnectionLeases(redis, ttl_seconds=45, limit=2)
             first, second = await leases.acquire(session_id), await leases.acquire(session_id)
             assert first is not None and second is not None
             assert await leases.acquire(session_id) is None
             await redis.zadd(f"realtime:session:{session_id}", {first: time.time() - 1})
             assert not await leases.renew(session_id, first)
             assert await leases.renew(session_id, second)
+            # Последний кадр не попал ни в одну очередь; другого события не будет.
+            route = f"project.{project_a}"
+            await redis.set(revision_key(route), 1, ex=60)
+            revisions = await leases.renew_and_read(session_id, second, [route])
+            assert revisions == [1]
+            for client in (client_a, client_b1):
+                sub = client.subscriptions["p"]
+                sub.observe_marker(revisions[0])
+                assert client.outgoing.empty()
+                sub.observe_marker(revisions[0])
+                sub.observe_marker(revisions[0])
+                assert client.outgoing.get_nowait() == {"type": "resync_required", "reason": "gap"}
+                assert client.outgoing.empty()
+            assert client_b2.outgoing.empty()
             assert await leases.acquire(session_id) is not None
 
             await exchanges[LiveExchange.AUTH].publish(
