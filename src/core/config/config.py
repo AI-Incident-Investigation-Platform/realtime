@@ -1,13 +1,18 @@
 import os
 import tomllib
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
+BASE_DIR = Path(__file__).resolve().parents[3]
+
 
 class ServiceConfig(BaseModel):
+    version: ClassVar[str] = tomllib.loads(
+        (BASE_DIR / "pyproject.toml").read_text(encoding="utf-8")
+    )["project"]["version"]
     http_timeout: float = Field(default=3, gt=0)
     allowed_origins: tuple[str, ...] = ("http://localhost", "https://localhost")
     host: str = "0.0.0.0"

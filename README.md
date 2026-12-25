@@ -21,3 +21,8 @@ Health probes use `GET /health` and `GET /ready`. Prometheus reads
 WebSocket uses `GET /ws/v1/events` with the access cookie.
 
 See [docs/endpoints.md](docs/endpoints.md), [docs/design.md](docs/design.md), and [docs/requirements.md](docs/requirements.md).
+
+## Версия сервиса
+
+Версия сервиса берётся из `[project].version` в `pyproject.toml` при запуске.
+Тег релиза — `v` и эта версия.
