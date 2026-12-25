@@ -146,3 +146,9 @@ id = "RT-025"
 title = "Сверка при продлении аренды различает кадр в пути и потерю последнего кадра"
 layer = "unit"
 domain = "hub"
+
+[[scenario]]
+id = "RELEASE-001"
+title = "Версия сервиса и OpenAPI совпадает с версией проекта в pyproject.toml"
+layer = "unit"
+domain = "architecture"

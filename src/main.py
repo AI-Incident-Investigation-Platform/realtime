@@ -39,7 +39,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
 
 
-app = FastAPI(title="AIIP realtime", lifespan=lifespan)
+app = FastAPI(title="AIIP realtime", version=cfg.service.version, lifespan=lifespan)
 setup_http_observability(app)
 tracer = setup_tracing(app, cfg.service.otlp_endpoint)
 container = make_async_container(*providers, context={Config: cfg, TracerProvider: tracer})

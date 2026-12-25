@@ -12,6 +12,7 @@ COPY src ./src
 FROM python:3.14.8-slim
 RUN useradd --create-home --shell /bin/bash app
 WORKDIR /app/realtime
+COPY pyproject.toml ./
 COPY --from=builder --chown=app:app /app/realtime/.venv /app/realtime/.venv
 COPY --from=builder --chown=app:app /app/realtime/src /app/realtime/src
 USER app

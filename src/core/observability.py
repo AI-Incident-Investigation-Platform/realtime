@@ -10,7 +10,7 @@ from fastapi import FastAPI, Request, Response
 from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
-from opentelemetry.sdk.resources import SERVICE_NAME, Resource
+from opentelemetry.sdk.resources import SERVICE_NAME, SERVICE_VERSION, Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from prometheus_client import (
@@ -21,6 +21,8 @@ from prometheus_client import (
     Histogram,
     generate_latest,
 )
+
+from src.core.config import cfg
 
 log = logging.getLogger(__name__)
 UNOBSERVED = {"/health", "/ready", "/health/live", "/health/ready", "/metrics"}
@@ -38,6 +40,7 @@ class JsonFormatter(logging.Formatter):
                 "timestamp": datetime.fromtimestamp(record.created, UTC).isoformat(),
                 "service_name": "realtime",
                 "level": record.levelname,
+                "service_version": cfg.service.version,
                 "trace_id": getattr(record, "trace_id", None) or trace_id(),
                 "message": record.getMessage(),
             },
@@ -111,7 +114,9 @@ def setup_http_observability(app: FastAPI) -> None:
 
 
 def setup_tracing(app: FastAPI, endpoint: str | None) -> TracerProvider:
-    provider = TracerProvider(resource=Resource.create({SERVICE_NAME: "realtime"}))
+    provider = TracerProvider(
+        resource=Resource.create({SERVICE_NAME: "realtime", SERVICE_VERSION: cfg.service.version})
+    )
     if endpoint:
         provider.add_span_processor(
             BatchSpanProcessor(OTLPSpanExporter(endpoint=f"{endpoint.rstrip('/')}/v1/traces"))
