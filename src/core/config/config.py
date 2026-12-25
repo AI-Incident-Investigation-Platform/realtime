@@ -51,9 +51,7 @@ class IncidentsConfig(BaseModel):
 
 
 class SocketConfig(BaseModel):
-    drain_interval: float = 0.2
     sender_shutdown_timeout: float = 2.0
-    outgoing_poll_timeout: float = 1.0
     lease_check_interval: float = 5.0
 
 
