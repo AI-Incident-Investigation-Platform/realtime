@@ -1,12 +1,12 @@
+import asyncio
 import json
 import logging
 import sys
 import time
-from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from uuid import uuid4
 
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, Response
 from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
@@ -21,6 +21,8 @@ from prometheus_client import (
     Histogram,
     generate_latest,
 )
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from src.core.config import cfg
 
@@ -77,36 +79,59 @@ def setup_http_observability(app: FastAPI) -> None:
         registry=registry,
     )
 
-    @app.middleware("http")
-    async def observe(
-        request: Request, call_next: Callable[[Request], Awaitable[Response]]
-    ) -> Response:
-        if request.url.path in UNOBSERVED:
-            return await call_next(request)
-        request.state.request_id = trace_id() or uuid4().hex
-        status = 500
-        started = time.monotonic()
-        method = request.method
-        active.labels(method).inc()
-        try:
-            response = await call_next(request)
-            status = response.status_code
-            response.headers["X-Request-ID"] = request.state.request_id
-            return response
-        finally:
-            active.labels(method).dec()
-            path = getattr(request.scope.get("route"), "path", "unmatched")
-            elapsed = time.monotonic() - started
-            requests.labels(method, path, str(status)).inc()
-            duration.labels(method, path).observe(elapsed)
-            log.info(
-                "%s %s %s %.3fs",
-                method,
-                path,
-                status,
-                elapsed,
-                extra={"trace_id": request.state.request_id},
-            )
+    def observe(inner: ASGIApp) -> ASGIApp:
+        async def dispatch(scope: Scope, receive: Receive, send: Send) -> None:
+            if scope["type"] != "http" or scope["path"] in UNOBSERVED:
+                await inner(scope, receive, send)
+                return
+            request_id = trace_id() or uuid4().hex
+            scope.setdefault("state", {})["request_id"] = request_id
+            status: int | None = None
+            interruption = ""
+
+            async def send_response(message: Message) -> None:
+                nonlocal status
+                if message["type"] == "http.response.start":
+                    message.setdefault("headers", [])
+                    MutableHeaders(scope=message)["X-Request-ID"] = request_id
+                    await send(message)
+                    status = message["status"]
+                else:
+                    await send(message)
+
+            started = time.monotonic()
+            method = scope["method"]
+            active.labels(method).inc()
+            try:
+                await inner(scope, receive, send_response)
+            except asyncio.CancelledError:
+                interruption = "cancelled"
+                raise
+            except Exception as exc:
+                interruption = f"interrupted {type(exc).__name__}"
+                raise
+            finally:
+                active.labels(method).dec()
+                path = getattr(scope.get("route"), "path", "unmatched")
+                elapsed = time.monotonic() - started
+                label = str(status) if status is not None else "500"
+                if interruption == "cancelled" and status is None:
+                    label = "cancelled"
+                requests.labels(method, path, label).inc()
+                duration.labels(method, path).observe(elapsed)
+                log.info(
+                    "%s %s %s %.3fs%s",
+                    method,
+                    path,
+                    label,
+                    elapsed,
+                    f" {interruption}" if interruption and label != "cancelled" else "",
+                    extra={"trace_id": request_id},
+                )
+
+        return dispatch
+
+    app.add_middleware(observe)
 
     @app.get("/metrics", include_in_schema=False)
     async def metrics() -> Response:
