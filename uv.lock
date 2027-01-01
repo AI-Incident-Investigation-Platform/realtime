@@ -8,7 +8,7 @@ resolution-markers = [
 
 [[package]]
 name = "aiip-kit"
-version = "1.1.0"
+version = "1.2.0"
 source = { editable = "../aiip-kit" }
 dependencies = [
     { name = "aio-pika" },
@@ -1422,7 +1422,7 @@ wheels = [
 
 [[package]]
 name = "realtime"
-version = "1.1.1"
+version = "1.1.2"
 source = { virtual = "." }
 dependencies = [
     { name = "aiip-kit" },
