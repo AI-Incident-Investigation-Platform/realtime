@@ -1,6 +1,6 @@
 from typing import Any
 
-from fastapi import WebSocket
+from fastapi import Response, WebSocket
 from starlette.websockets import WebSocketDisconnect
 
 from src.api.exc.events import SocketDisconnectedError
@@ -9,6 +9,12 @@ from src.api.exc.events import SocketDisconnectedError
 class WebSocketTransport:
     def __init__(self, websocket: WebSocket) -> None:
         self._websocket = websocket
+
+    async def deny_unavailable(self) -> None:
+        if "websocket.http.response" in self._websocket.scope.get("extensions", {}):
+            await self._websocket.send_denial_response(Response(status_code=503))
+        else:
+            await self.close(code=1012)
 
     async def accept(self) -> None:
         try:

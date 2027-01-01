@@ -49,7 +49,7 @@ secret:
 
 deploy:
 	@test -f $(TAG_FILE) || { echo "нет $(TAG_FILE): сначала make build"; exit 1; }
-	@grep -q "aiip-realtime:latest" k8s/realtime.yaml || { echo "в k8s/realtime.yaml нет aiip-realtime:latest — замена образа не сработает"; exit 1; }
+	@grep -q "aiip-realtime:latest" k8s/deployment.yaml || { echo "в k8s/deployment.yaml нет aiip-realtime:latest — замена образа не сработает"; exit 1; }
 	@IMAGE=$$(cat $(TAG_FILE)); \
 	kubectl kustomize k8s | sed "s|aiip-realtime:latest|$$IMAGE|" | kubectl --context $(CONTEXT) apply -f -; \
 	$(KUBECTL) rollout status deploy/realtime --timeout=150s || { $(KUBECTL) rollout undo deploy/realtime; exit 1; }

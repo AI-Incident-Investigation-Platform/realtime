@@ -12,9 +12,11 @@ from src.api.exc.events import FrameTooLargeError
 
 
 class WebSocketCommandParser:
+    MAX_FRAME_SIZE = 4096
+
     @staticmethod
     def parse(frame: bytes) -> SubscribeCommand | UnsubscribeCommand:
-        if len(frame) > 4096:
+        if len(frame) > WebSocketCommandParser.MAX_FRAME_SIZE:
             raise FrameTooLargeError("frame too large")
         command = json.loads(frame)
         if not isinstance(command, dict):
