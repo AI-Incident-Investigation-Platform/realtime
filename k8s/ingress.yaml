@@ -1,0 +1,16 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: realtime
+  annotations:
+    traefik.ingress.kubernetes.io/router.middlewares: apps-realtime-ratelimit@kubernetescrd
+spec:
+  rules:
+    - http:
+        paths:
+          - path: /ws/v1/events
+            pathType: Exact
+            backend:
+              service:
+                name: realtime
+                port: {name: http}
