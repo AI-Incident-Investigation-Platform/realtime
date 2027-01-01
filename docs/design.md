@@ -49,6 +49,19 @@ events and cancels a blocked sender; normal shutdown allows a bounded drain.
 This replaces periodic task and queue checks. Lease renewal, permission
 checks and heartbeats keep their independent deadlines.
 
+## 2026-12-31: handshake denial and command overflow
+
+Only a required JWKS fetch can trigger HTTP 503 on timeout, network or
+remote protocol failure, or HTTP 5xx. Uvicorn supports the ASGI
+`websocket.http.response` extension for an empty denial before lease
+acquisition. Without it, pre-accept close denies upgrade with HTTP 403.
+
+The reader never waits for space behind a blocked subscription: waiting
+would also hide disconnect. A nonblocking enqueue preserves FIFO for 64
+waiting commands. Overflow signals 1012 through the existing supervisor,
+which cancels pending work before subscription and lease cleanup.
+Revocation takes priority.
+
 ## Open integration points
 
 Report access is enforced by both route and event type: a project socket

@@ -126,9 +126,7 @@ class SubscriptionService:
                 async for page in self._history.pages_after(
                     investigation_id, after, client.principal.token
                 ):
-                    if client.close_code is not None or not await self._access.live(
-                        client.principal
-                    ):
+                    if client.close_code is not None:
                         raise PermissionError("access revoked during replay")
                     await self._access.require(client.principal, project_id, "report.read")
                     await self._replay_events(sub, page)
@@ -188,12 +186,9 @@ class SubscriptionService:
         await self._release(sub.bindings)
 
     async def _release(self, bindings: list[Binding] | tuple[Binding, ...]) -> None:
-        releases = asyncio.gather(*(self._bindings.release(binding) for binding in bindings))
-        try:
-            await asyncio.shield(releases)
-        except asyncio.CancelledError:
-            await releases
-            raise
+        # release меняет только локальные счётчики без переключения задачи.
+        for binding in bindings:
+            await self._bindings.release(binding)
 
     def _detach(self, sub: Subscription) -> None:
         del sub.client.subscriptions[sub.subscription_id]
@@ -223,6 +218,8 @@ class SubscriptionService:
         # RabbitMQ вызывает обработчики параллельно, но sequence внутри маршрута строгий.
         async with self._deliveries.setdefault((exchange, key), asyncio.Lock()):
             for sub in targets:
+                if not sub.attached or sub.client.close_code is not None:
+                    continue
                 current = revision if key == sub.route else project_revision
                 if current is not None and sub.revision is not None:
                     if current != sub.revision + 1 and not sub.catching_up:
@@ -241,20 +238,24 @@ class SubscriptionService:
         self, sub: Subscription, exchange: str, key: str, event: dict[str, Any]
     ) -> None:
         client = sub.client
-        if client.close_code is not None or not any(
-            name == exchange and self._matches(pattern, key) for name, pattern in sub.bindings
+        if (
+            client.close_code is not None
+            or not sub.attached
+            or not any(
+                name == exchange and self._matches(pattern, key) for name, pattern in sub.bindings
+            )
         ):
             return
         if sub.project_id is None:
             if not await self._access.live(client.principal):
-                client.close_code = 4403
+                await self._deny(sub)
                 return
         else:
             permission = "report.read" if sub.investigation_id else "project.read"
             try:
                 rights = await self._access.require(client.principal, sub.project_id, permission)
             except PermissionError:
-                client.close_code = 4403
+                await self._deny(sub)
                 return
             if (
                 sub.topic == Topic.PROJECT
@@ -266,10 +267,7 @@ class SubscriptionService:
                 )
             ):
                 return
-        if (
-            client.close_code is not None
-            or client.subscriptions.get(sub.subscription_id) is not sub
-        ):
+        if client.close_code is not None or not sub.attached:
             return
         if sub.catching_up:
             if len(sub.buffered) >= 64:
@@ -288,6 +286,11 @@ class SubscriptionService:
                 return
             sub.last_sequence = seq
         client.offer(event)
+
+    async def _deny(self, sub: Subscription) -> None:
+        # Отказ для снятой подписки может означать отзыв всей сессии.
+        if sub.attached or not await self._access.live(sub.client.principal):
+            sub.client.close_code = 4403
 
     async def _control(self, key: str, event: dict[str, Any]) -> None:
         data = event.get("data", event)
@@ -319,20 +322,34 @@ class SubscriptionService:
                 continue
             if client.principal.expires_at <= time.time():
                 client.close_code = 4401
-            elif not await self._access.live(client.principal):
+                continue
+            # require проверяет и сессию. Права действуют только для этой сверки клиента.
+            grants: dict[UUID, frozenset[str]] = {}
+            check_session = False
+            for sub in tuple(client.subscriptions.values()):
+                if sub.project_id is None or not sub.attached:
+                    continue
+                permission = "report.read" if sub.investigation_id else "project.read"
+                if sub.project_id not in grants:
+                    try:
+                        grants[sub.project_id] = await self._access.require(
+                            client.principal, sub.project_id, permission
+                        )
+                    except PermissionError:
+                        if not sub.attached:
+                            check_session = True
+                            continue
+                        client.close_code = 4403
+                        break
+                if sub.attached and permission not in grants[sub.project_id]:
+                    client.close_code = 4403
+                    break
+            if (
+                (not grants or check_session)
+                and client.close_code is None
+                and not await self._access.live(client.principal)
+            ):
                 client.close_code = 4403
-            else:
-                for sub in tuple(client.subscriptions.values()):
-                    if sub.project_id is not None:
-                        try:
-                            await self._access.require(
-                                client.principal,
-                                sub.project_id,
-                                "report.read" if sub.investigation_id else "project.read",
-                            )
-                        except PermissionError:
-                            client.close_code = 4403
-                            break
 
     @staticmethod
     def _matches(pattern: str, key: str) -> bool:

@@ -55,6 +55,10 @@ class Subscription:
     stalled_at: int | None = None
 
     @property
+    def attached(self) -> bool:
+        return self.client.subscriptions.get(self.subscription_id) is self
+
+    @property
     def route(self) -> str:
         return self.bindings[0][1]
 

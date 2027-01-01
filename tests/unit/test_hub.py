@@ -1,5 +1,5 @@
 import asyncio
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
@@ -13,6 +13,11 @@ from src.core.security.dto import Principal
 
 
 class Broker:
+    ready = True
+
+    async def wait_ready(self) -> None:
+        raise AssertionError("broker is already ready")
+
     def __init__(self):
         self.binds = []
         self.unbinds = []
@@ -65,6 +70,48 @@ def setup():
     hub = SubscriptionService(BindingService(broker, unbind_delay=0), access, history)
     principal = Principal(uuid4(), uuid4(), "token", 9999999999)
     return hub, broker, access, history, principal
+
+
+@pytest.mark.asyncio
+@pytest.mark.case(id="RT-026")
+@pytest.mark.parametrize("size", [1, 3, 10])
+async def test_permission_checks_share_only_one_cycle(setup, monkeypatch, size):
+    hub, _, access, history, principal = setup
+    require = AsyncMock(wraps=access.require)
+    live = AsyncMock(wraps=access.live)
+    monkeypatch.setattr(access, "require", require)
+    monkeypatch.setattr(access, "live", live)
+    client = hub.add(principal)
+    await hub.check_permissions(client)
+    live.assert_awaited_once_with(principal)
+    live.reset_mock()
+    for index in range(size):
+        await hub.subscribe(client, InvestigationSubscription(str(index), uuid4(), 0))
+    assert require.await_count == 2 * size
+    live.assert_not_awaited()
+    require.reset_mock()
+    await hub.check_permissions(client)
+    require.assert_awaited_once_with(principal, history.project_id, "report.read")
+    live.assert_not_awaited()
+    access.report_allowed = False
+    await hub.check_permissions(client)
+    assert client.close_code == 4403
+    assert require.await_count == 2
+    await hub.remove(client)
+
+
+@pytest.mark.asyncio
+@pytest.mark.case(id="RT-026")
+async def test_project_grant_must_cover_both_topics(setup):
+    hub, _, access, history, principal = setup
+    client = hub.add(principal)
+    await hub.subscribe(client, ProjectSubscription("p", history.project_id))
+    await hub.subscribe(client, InvestigationSubscription("i", uuid4(), 0))
+    access.report_allowed = False
+    await hub.check_permissions(client)
+    assert client.close_code == 4403
+    assert client.outgoing.empty()
+    await hub.remove(client)
 
 
 @pytest.mark.asyncio
@@ -238,6 +285,79 @@ async def test_ordered_fanout_isolates_full_queue_and_replaced_subscription(setu
     assert slow.close_code == 1012
     assert replaced.outgoing.get_nowait()["type"] == "subscription.ack"
     assert replaced.outgoing.empty() and replaced.close_code is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.case(id="RT-027")
+@pytest.mark.parametrize("replace", [False, True])
+@pytest.mark.parametrize("case", ["gap", "delivery", "periodic", "inbox", "session"])
+async def test_subscription_replacement_barrier(setup, monkeypatch, case, replace):
+    hub, _, access, history, principal = setup
+    client = hub.add(principal)
+    investigation = uuid4()
+    key = f"project.{history.project_id}.investigation.{investigation}"
+    command = InvestigationSubscription("i", investigation, 0)
+    await hub.subscribe(client, InboxSubscription("i") if case == "inbox" else command)
+    client.outgoing.get_nowait()
+    old = client.subscriptions["i"]
+    old.revision = 1
+    started, resume = asyncio.Event(), asyncio.Event()
+
+    class Gate(asyncio.Lock):
+        async def acquire(self):
+            started.set()
+            await resume.wait()
+            return await super().acquire()
+
+    async def deny(*args):
+        started.set()
+        await resume.wait()
+        if case == "inbox":
+            return False
+        raise PermissionError
+
+    gate = Gate()
+    require = AsyncMock(wraps=access.require)
+    if case == "gap":
+        hub._deliveries["incidents.live", key] = gate
+        monkeypatch.setattr(access, "require", require)
+        operation = hub.deliver("incidents.live", key, {"sequence": 1}, revision=3)
+    elif case == "inbox":
+        operation = hub.deliver("notifications.live", old.route, {"type": "inbox.changed"})
+    elif case == "periodic":
+        operation = hub.check_permissions(client)
+    else:
+        operation = hub.deliver("incidents.live", key, {"sequence": 1})
+    async with asyncio.timeout(3), asyncio.TaskGroup() as group:
+        with monkeypatch.context() as patch:
+            if case != "gap":
+                patch.setattr(access, "live" if case == "inbox" else "require", deny)
+            group.create_task(operation)
+            await started.wait()
+        if replace:
+            await hub.unsubscribe(client, "i")
+            await hub.subscribe(client, InboxSubscription("i"))
+        if case == "session":
+            access.allowed = False
+        resume.set()
+    if replace and case != "session":
+        assert client.close_code is None
+        assert old.revision == 1
+        require.assert_not_awaited()
+        assert client.outgoing.get_nowait()["type"] == "subscription.ack"
+        assert client.outgoing.empty()
+        current = client.subscriptions["i"]
+        await hub.deliver("notifications.live", current.route, {"type": "inbox.changed"})
+        assert client.outgoing.get_nowait()["type"] == "inbox.changed"
+    elif case == "gap":
+        assert client.close_code == 1012
+        assert client.outgoing.get_nowait()["reason"] == "gap"
+    else:
+        assert client.close_code == 4403
+    assert client.outgoing.empty()
+    await hub.remove(client)
+    assert not hub._routes and not hub._clients and not hub._bindings._bindings
+    await hub._bindings.close()
 
 
 @pytest.mark.asyncio

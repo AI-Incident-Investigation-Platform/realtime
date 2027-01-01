@@ -13,12 +13,13 @@ from src.api.exc.events import FrameTooLargeError, SocketDisconnectedError
 from src.core.config import cfg
 from src.core.dragonfly.leases import ConnectionLeases
 from src.core.incidents.exc import HistoryNotFoundError, HistoryUnavailableError
-from src.core.security.authenticator import JwtAuthenticator
+from src.core.security.authenticator import JwksUnavailableError, JwtAuthenticator
 
 log = logging.getLogger(__name__)
 
 
 class Socket(Protocol):
+    async def deny_unavailable(self) -> None: ...
     async def accept(self) -> None: ...
     async def receive(self) -> bytes | None: ...
     async def send_json(self, event: dict[str, Any]) -> None: ...
@@ -47,6 +48,9 @@ class SocketService:
         try:
             principal = await self._auth.authenticate(token)
             connection_id = await self._leases.acquire(principal.session_id)
+        except JwksUnavailableError:
+            await socket.deny_unavailable()
+            return
         except PermissionError:
             await socket.close(code=4401)
             return
@@ -67,10 +71,13 @@ class SocketService:
                 await self._leases.release(principal.session_id, connection_id)
 
     async def _run(self, socket: Socket, client: Client, connection_id: str) -> None:
+        # Читаем disconnect и во время подписки. Команды выполняются по одной в порядке FIFO.
+        commands: asyncio.Queue[bytes] = asyncio.Queue(64)
         sender = asyncio.create_task(self._send(socket, client))
         tasks = (
             sender,
-            asyncio.create_task(self._receive(socket, client)),
+            asyncio.create_task(self._receive(socket, client, commands)),
+            asyncio.create_task(self._process(client, commands)),
             asyncio.create_task(self._maintain(client, connection_id)),
             client.closing,
         )
@@ -105,11 +112,23 @@ class SocketService:
                 return
             await socket.send_json(event)
 
-    async def _receive(self, socket: Socket, client: Client) -> None:
+    @staticmethod
+    async def _receive(socket: Socket, client: Client, commands: asyncio.Queue[bytes]) -> None:
         while client.close_code is None:
             frame = await socket.receive()
             if frame is None:
                 return
+            # Оставляем признак превышения лимита, чтобы вернуть 1009 по порядку.
+            frame = frame[: WebSocketCommandParser.MAX_FRAME_SIZE + 1]
+            try:
+                commands.put_nowait(frame)
+            except asyncio.QueueFull:
+                client.close_code = 1012
+                return
+
+    async def _process(self, client: Client, commands: asyncio.Queue[bytes]) -> None:
+        while client.close_code is None:
+            frame = await commands.get()
             subscription_id = ""
             try:
                 command = WebSocketCommandParser.parse(frame)

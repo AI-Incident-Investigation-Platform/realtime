@@ -148,7 +148,67 @@ layer = "unit"
 domain = "hub"
 
 [[scenario]]
+id = "RT-026"
+title = "Проверка сессии и прав общая для подписок одного проекта только в пределах одной сверки"
+layer = "unit"
+domain = "events"
+
+[[scenario]]
+id = "RT-027"
+title = "После замены подписки прежние маркеры и ответы ACL не влияют на новый маршрут"
+layer = "unit"
+domain = "hub"
+
+[[scenario]]
 id = "RELEASE-001"
 title = "Версия сервиса и OpenAPI совпадает с версией проекта в pyproject.toml"
 layer = "unit"
 domain = "architecture"
+
+[[scenario]]
+id = "RT-028"
+title = "При обрыве HTTP статус учитывается после отправки заголовков, диагностика безопасна"
+layer = "unit"
+domain = "observability"
+
+[[scenario]]
+id = "RT-029"
+title = "При обрыве во время восстановления привязок реплика снимает готовность и повторяет подключение"
+layer = "unit"
+domain = "rabbitmq"
+
+[[scenario]]
+id = "RT-030"
+title = "Обрыв канала при снятии привязки завершает задачу и запускает восстановление очереди"
+layer = "unit"
+domain = "rabbitmq"
+
+[[scenario]]
+id = "RT-031"
+title = "Повторная подписка ждёт восстановления активных и отложенных привязок"
+layer = "unit"
+domain = "rabbitmq"
+
+[[scenario]]
+id = "RT-032"
+title = "При остановке ожидающая подписка завершается без подтверждения и отложенных задач"
+layer = "unit"
+domain = "rabbitmq"
+
+[[scenario]]
+id = "RT-033"
+title = "Временный сбой JWKS до upgrade даёт HTTP 503 без выдачи аренды"
+layer = "unit"
+domain = "security"
+
+[[scenario]]
+id = "RT-034"
+title = "Сокет обрабатывает 64 ожидающие команды по порядку и закрывается при переполнении"
+layer = "unit"
+domain = "events"
+
+[[scenario]]
+id = "RT-035"
+title = "Потеря аренды закрывает соединение с 4403 и снимает кадры с отправки"
+layer = "unit"
+domain = "events"

@@ -12,6 +12,10 @@ from redis.asyncio import Redis
 from src.core.security.dto import Principal
 
 
+class JwksUnavailableError(Exception):
+    """Не удалось загрузить ключи подписи из-за временного сбоя."""
+
+
 class JwtAuthenticator:
     def __init__(
         self,
@@ -41,15 +45,7 @@ class JwtAuthenticator:
             if key is None:
                 async with self._lock:
                     if kid not in self._keys:
-                        response = await self._http.get(self._jwks_url, timeout=self._timeout)
-                        response.raise_for_status()
-                        self._keys = {
-                            item["kid"]: cast(
-                                RSAPublicKey, jwt.algorithms.RSAAlgorithm.from_jwk(item)
-                            )
-                            for item in response.json()["keys"]
-                            if item.get("kty") == "RSA"
-                        }
+                        self._keys = await self._load_keys()
                     key = self._keys.get(kid)
             if key is None:
                 raise PermissionError("unknown signing key")
@@ -69,3 +65,17 @@ class JwtAuthenticator:
             return principal
         except (jwt.PyJWTError, KeyError, TypeError, ValueError, httpx.HTTPError) as exc:
             raise PermissionError("invalid access token") from exc
+
+    async def _load_keys(self) -> dict[str, RSAPublicKey]:
+        try:
+            response = await self._http.get(self._jwks_url, timeout=self._timeout)
+        except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError) as exc:
+            raise JwksUnavailableError from exc
+        if response.is_server_error:
+            raise JwksUnavailableError
+        response.raise_for_status()
+        return {
+            item["kid"]: cast(RSAPublicKey, jwt.algorithms.RSAAlgorithm.from_jwk(item))
+            for item in response.json()["keys"]
+            if item.get("kty") == "RSA"
+        }
