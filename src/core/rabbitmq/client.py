@@ -15,6 +15,7 @@ from aio_pika.abc import (
     AbstractIncomingMessage,
     AbstractQueue,
 )
+from aio_pika.exceptions import ChannelInvalidStateError
 
 from src.core.config.config import RabbitMQConfig
 from src.core.rabbitmq.enums import LiveExchange
@@ -39,6 +40,8 @@ class LiveBroker:
         self._queue: AbstractQueue | None = None
         self._exchanges: dict[str, AbstractExchange] = {}
         self._ready = asyncio.Event()
+        self._restored = asyncio.Event()
+        self._closed = False
         self._watch: asyncio.Task[None] | None = None
         self._deliver: (
             Callable[[str, str, dict[str, Any], int | None, int | None], Awaitable[None]] | None
@@ -48,7 +51,20 @@ class LiveBroker:
 
     @property
     def ready(self) -> bool:
-        return self._ready.is_set()
+        return (
+            not self._closed
+            and self._restored.is_set()
+            and self._queue is not None
+            and not self._queue.channel.is_closed
+        )
+
+    async def wait_ready(self) -> None:
+        while not self.ready:
+            if self._closed:
+                raise asyncio.CancelledError
+            # Канал может закрыться до пробуждения watch. Проверка и сброс без await.
+            self._restored.clear()
+            await self._restored.wait()
 
     async def start(
         self,
@@ -58,6 +74,7 @@ class LiveBroker:
     ) -> None:
         self._deliver, self._on_loss, self._on_restore = deliver, on_loss, on_restore
         await self._connect()
+        self._restored.set()
         self._watch = asyncio.create_task(self._watch_connection())
 
     async def _connect(self) -> None:
@@ -95,23 +112,41 @@ class LiveBroker:
         await self._queue.bind(self._exchanges[exchange], routing_key=key)
 
     async def unbind(self, exchange: str, key: str) -> None:
-        await self._ready.wait()
-        assert self._queue is not None
-        await self._queue.unbind(self._exchanges[exchange], routing_key=key)
+        if not self.ready:
+            return
+        assert self._queue is not None and self._connection is not None
+        connection = self._connection
+        try:
+            await self._queue.unbind(self._exchanges[exchange], routing_key=key)
+        except OSError, aio_pika.AMQPException, ChannelInvalidStateError:
+            # При неизвестном исходе unbind пересоздаём только затронутую очередь.
+            log.warning("Не удалось снять привязку RabbitMQ")
+            await connection.close()
 
-    async def _watch_connection(self) -> None:
-        while self._connection is not None:
-            await self._connection.closed()
+    async def _mark_lost(self) -> None:
+        self._restored.clear()
+        if self._ready.is_set():
             self._ready.clear()
             if self._on_loss:
                 await self._on_loss()
+
+    async def _watch_connection(self) -> None:
+        while self._connection is not None:
+            # При потере TCP aio-pika завершает channel.closed(), но не connection.closed().
+            assert self._queue is not None
+            await self._queue.channel.closed()
+            await self._mark_lost()
+            await self._connection.close()
             while True:
                 try:
                     await self._connect()
                     if self._on_restore:
                         await self._on_restore()
+                    self._restored.set()
                     break
-                except OSError, aio_pika.AMQPException:
+                except OSError, aio_pika.AMQPException, ChannelInvalidStateError:
+                    await self._mark_lost()
+                    await self._connection.close()
                     log.warning("Соединение с RabbitMQ потеряно")
                     await asyncio.sleep(self._retry_delay)
 
@@ -169,6 +204,8 @@ class LiveBroker:
         return event
 
     async def close(self) -> None:
+        self._closed = True
+        self._restored.set()
         self._ready.clear()
         try:
             if self._watch is not None:
