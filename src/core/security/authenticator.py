@@ -6,6 +6,7 @@ from uuid import UUID
 
 import httpx
 import jwt
+from aiip_kit.rate_limit import Budget, spend
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
 from redis.asyncio import Redis
 
@@ -62,6 +63,7 @@ class JwtAuthenticator:
             )
             if not await self._redis.exists(f"auth:session:{principal.session_id}"):
                 raise PermissionError("session revoked")
+            await spend(self._redis, f"user:{principal.user_id}", Budget.SOCKET)
             return principal
         except (jwt.PyJWTError, KeyError, TypeError, ValueError, httpx.HTTPError) as exc:
             raise PermissionError("invalid access token") from exc

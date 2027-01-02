@@ -6,12 +6,31 @@ from uuid import uuid4
 import httpx
 import jwt
 import pytest
+from aiip_kit.rate_limit import BudgetError
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import WebSocket
 
 from src.api.events.services.socket_service import SocketService
 from src.api.events.transport import WebSocketTransport
 from src.core.security.authenticator import JwtAuthenticator
+
+
+@pytest.mark.asyncio
+@pytest.mark.case(id="RT-036")
+async def test_exhausted_budget_denies_handshake_before_lease() -> None:
+    send = AsyncMock()
+    ws = WebSocket(
+        {"type": "websocket", "extensions": {"websocket.http.response": {}}}, AsyncMock(), send
+    )
+    leases = AsyncMock()
+    auth = AsyncMock()
+    auth.authenticate.side_effect = BudgetError(1)
+    service = SocketService(Mock(), auth, leases, frozenset({"test"}))
+    await service.serve(WebSocketTransport(ws), "test", "token")
+    leases.acquire.assert_not_awaited()
+    start = send.await_args_list[0].args[0]
+    assert start["status"] == 429
+    assert dict(start["headers"])[b"retry-after"] == b"1"
 
 
 @pytest.mark.asyncio
@@ -27,6 +46,7 @@ async def test_jwt_validates_signature_claims_and_live_session():
 
     class Sessions:
         alive = True
+        eval = AsyncMock(return_value=0)
 
         async def exists(self, key):
             assert key == f"auth:session:{session_id}"
@@ -52,6 +72,7 @@ async def test_jwt_validates_signature_claims_and_live_session():
         sessions.alive = False
         with pytest.raises(PermissionError):
             await auth.authenticate(token)
+        sessions.eval.assert_awaited_once()
 
 
 @pytest.fixture(scope="module")

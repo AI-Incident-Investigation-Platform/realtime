@@ -5,6 +5,9 @@ from contextlib import suppress
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
+from aiip_kit.rate_limit import BudgetError
+from redis.exceptions import RedisError
+
 from src.api.events.connection import Client
 from src.api.events.dto import UnsubscribeCommand
 from src.api.events.parser import WebSocketCommandParser
@@ -19,6 +22,7 @@ log = logging.getLogger(__name__)
 
 
 class Socket(Protocol):
+    async def deny_budget(self, error: BudgetError) -> None: ...
     async def deny_unavailable(self) -> None: ...
     async def accept(self) -> None: ...
     async def receive(self) -> bytes | None: ...
@@ -48,7 +52,10 @@ class SocketService:
         try:
             principal = await self._auth.authenticate(token)
             connection_id = await self._leases.acquire(principal.session_id)
-        except JwksUnavailableError:
+        except BudgetError as exc:
+            await socket.deny_budget(exc)
+            return
+        except JwksUnavailableError, RedisError:
             await socket.deny_unavailable()
             return
         except PermissionError:

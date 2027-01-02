@@ -1,6 +1,9 @@
 from typing import Any
+from uuid import uuid4
 
+from aiip_kit.rate_limit import BudgetError
 from fastapi import Response, WebSocket
+from fastapi.responses import JSONResponse
 from starlette.websockets import WebSocketDisconnect
 
 from src.api.exc.events import SocketDisconnectedError
@@ -9,6 +12,19 @@ from src.api.exc.events import SocketDisconnectedError
 class WebSocketTransport:
     def __init__(self, websocket: WebSocket) -> None:
         self._websocket = websocket
+
+    async def deny_budget(self, error: BudgetError) -> None:
+        if "websocket.http.response" in self._websocket.scope.get("extensions", {}):
+            request_id = uuid4().hex
+            await self._websocket.send_denial_response(
+                JSONResponse(
+                    error.body(request_id),
+                    error.status,
+                    {**error.headers, "X-Request-ID": request_id},
+                )
+            )
+        else:
+            await self.close(code=1013)
 
     async def deny_unavailable(self) -> None:
         if "websocket.http.response" in self._websocket.scope.get("extensions", {}):

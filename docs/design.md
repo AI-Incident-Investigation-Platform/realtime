@@ -1,5 +1,10 @@
 # Design
 
+Traefik limits handshakes to 200/s per IP with a burst of 400 (2027-01-02).
+After session validation, each handshake spends one of 20 user tokens
+in Dragonfly (refill 2/s) before acquiring a lease. Existing per-session
+connection limits still apply.
+
 ## Scaling (2027-01-02)
 
 KEDA keeps 1–2 replicas. A pod requests 75m CPU and 112Mi and is limited
