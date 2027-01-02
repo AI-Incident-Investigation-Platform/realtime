@@ -7,7 +7,7 @@
 | Per-replica exclusive queue, routing-key bindings, delayed unbind | `backend/messaging.md`, `backend/services/realtime.md` | Implemented; two-replica broker routing and auto-delete integration tested; delayed unbind unit tested |
 | Rights checks, control revocation, Dragonfly leases, socket limits | `backend/services/realtime.md` RT-2 | Implemented; rights, cross-replica control revocation, and live Dragonfly leases tested; full WebSocket limits unit tested in part |
 | Metrics, traces, structured logs | `.codex/docs/SYSTEM.md` | HTTP metrics, JSON logs and optional OTLP tracing implemented. Collector export and k3d scrape still need verification |
-| K8s deployment, route, two replicas | `backend/tasks.md` | Manifests prepared; deployment not run because kubectl and k3d are unavailable |
+| K8s deployment, route, two replicas | `backend/tasks.md`, `docs/05_BACKEND.md` | One replica at idle, two under load. WebSocket delivery through Traefik verified on one replica; automatic scale-out with open sockets still needs verification. |
 
 Live exchanges and WebSocket events follow the updated `backend/services/realtime.md` and `backend/messaging.md`. Unit tests cover envelope formatting and access to investigation events via project subscriptions.
 

@@ -1,5 +1,9 @@
 # Endpoints
 
+Before upgrade, an exhausted user budget returns HTTP `429` with
+`Retry-After` in seconds when HTTP denial is supported. A Dragonfly
+failure returns `503`. Browsers should reconnect with backoff.
+
 | Method | Path | Caller | Input / output | Auth | Errors |
 |---|---|---|---|---|---|
 | WebSocket upgrade | `/ws/v1/events` | browser | Commands and events in `docs/contracts/WEBSOCKET.md` | Allowed `Origin`, signed access cookie, live auth session | Before upgrade: HTTP `503` (empty body) for temporary JWKS failure, `403` for denied access or session limit. After upgrade: `4401` expired/revoked session, `4403` forbidden, `1012` connection lifetime / slow consumer / command overflow |

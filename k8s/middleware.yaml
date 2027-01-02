@@ -4,6 +4,6 @@ metadata:
   name: realtime-ratelimit
 spec:
   rateLimit:
-    average: 50
-    burst: 100
+    average: 200
+    burst: 400
     period: 1s
