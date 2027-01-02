@@ -4,11 +4,24 @@ metadata:
   name: realtime
 spec:
   scaleTargetRef: {name: realtime}
-  minReplicaCount: 2
-  maxReplicaCount: 4
+  minReplicaCount: 1
+  maxReplicaCount: 2
   pollingInterval: 5
-  fallback: {failureThreshold: 3, replicas: 2}
+  fallback: {failureThreshold: 3, replicas: 1}
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleUp: {stabilizationWindowSeconds: 0}
+        scaleDown: {stabilizationWindowSeconds: 300}
   triggers:
+    - type: prometheus
+      name: memory-pressure
+      metricType: AverageValue
+      metadata:
+        serverAddress: http://prometheus.infra:9090
+        query: max(container_memory_working_set_bytes{namespace="apps",container="realtime"}) > bool (144 * 1024 * 1024)
+        threshold: "0.5"
+        ignoreNullValues: "false"
     - type: cpu
       metricType: AverageValue
-      metadata: {value: 500m}
+      metadata: {value: 175m}

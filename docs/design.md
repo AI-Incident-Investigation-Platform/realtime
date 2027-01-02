@@ -1,5 +1,16 @@
 # Design
 
+## Scaling (2027-01-02)
+
+KEDA keeps 1–2 replicas. A pod requests 75m CPU and 112Mi and is limited
+to 350m and 224Mi. The local 24-socket run reached 85Mi working set.
+Scale at 175m CPU or when any pod exceeds 144Mi working set.
+The memory query returns 1 or 0. At a target of 0.5 this asks for two
+replicas under pressure and allows a return to one when both are idle.
+The HTTP gauge excludes WebSockets. Existing sockets stay on their original
+pod; only new connections can use a newly started replica. A five-minute
+scale-down window limits reconnects during short traffic dips.
+
 ## Dishka and the replica lifecycle
 
 `src/main.py` assembles FastAPI and starts RabbitMQ delivery after validating
